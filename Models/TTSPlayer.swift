@@ -188,6 +188,8 @@ final class TTSPlayer: NSObject, ObservableObject {
     // 全局播放条共享状态（App 各界面共用同一个 player 实例）
     @Published var useAnalyzedPlayback: Bool = false   // 角色分声开关（阅读页与全局播放条共享）
     @Published var activeTitle: String? = nil           // 当前正在朗读的文档标题（播放条显示）
+    /// 当前正在朗读的章节（播放条显示，如"第3章 369 洞府"）；nil 表示未知/无章节。
+    @Published var activeChapter: String? = nil
     /// 当前已装载/正在朗读的文档 id（UUID 字符串）；nil 表示没有任何书装载。
     /// 用于判断「正在播放的是不是当前这本书」，从而决定阅读页底部控制条只显示「播放本书」还是完整控制。
     @Published var currentDocumentId: String? = nil
@@ -205,6 +207,98 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 全局播放条 / 锁屏控件请求开始朗读
     func requestStartPlayback(from index: Int? = nil) {
         startPlaybackHandler?(index)
+    }
+
+    /// 主界面（无阅读页）点播放：自动续播最近一次有进度的书。
+    /// 返回是否成功启动。注意主界面没有 ReadingView 注入的 startPlaybackHandler，
+    /// 因此这里自行装载文档、还原声音配置并从保存的段索引起播。
+    @discardableResult
+    func resumeLastBook(store: DocumentStore, settings: AppSettings) -> Bool {
+        // 找最近有朗读进度的文档
+        guard let item = store.documents.filter({ $0.progress != nil })
+                .max(by: { ($0.progress?.updatedAt ?? .distantPast) < ($1.progress?.updatedAt ?? .distantPast) }),
+              let progress = item.progress,
+              let text = store.text(for: item), !text.isEmpty else {
+            AppLogger.log("resumeLastBook: 无可用进度记录")
+            return false
+        }
+
+        rate = settings.defaultRate
+        autoVoiceSwitch = settings.autoVoiceSwitch
+        // 声音配置：用默认声 + 用户指定的各语种声；主界面无手选音色上下文，清空手工映射走自动分配
+        let fallbackVoice = TTSPlayer.pickVoice(preferGender: .neutral)
+        let defaultVoice = settings.defaultVoiceIdentifier
+            .flatMap({ AVSpeechSynthesisVoice(identifier: $0) })
+            .flatMap({ TTSPlayer.isAllowedSystemVoice($0) ? $0 : nil }) ?? fallbackVoice
+        setDefaultVoice(defaultVoice)
+        var langMap: [ScriptLanguage: AVSpeechSynthesisVoice] = [:]
+        if let v = settings.voiceZhHans.flatMap({ AVSpeechSynthesisVoice(identifier: $0) })
+                .flatMap({ TTSPlayer.isAllowedSystemVoice($0) ? $0 : nil }) ?? defaultVoice {
+            langMap[.zhHans] = v
+        }
+        if let v = settings.voiceZhHant.flatMap({ AVSpeechSynthesisVoice(identifier: $0) })
+                .flatMap({ TTSPlayer.isAllowedSystemVoice($0) ? $0 : nil }) ?? TTSPlayer.pickVoice(language: "zh-TW") {
+            langMap[.zhHant] = v
+        }
+        if let v = settings.voiceEn.flatMap({ AVSpeechSynthesisVoice(identifier: $0) })
+                .flatMap({ TTSPlayer.isAllowedSystemVoice($0) ? $0 : nil }) ?? TTSPlayer.pickVoice(language: "en-US") {
+            langMap[.english] = v
+        }
+        setLanguageVoices(langMap)
+        manualOfflinePacks = [:]
+        manualSystemVoiceIds = []
+
+        let cloud = settings.cloudTTSEnabled && !settings.cloudTTSApiKey.isEmpty
+        let wantAnalyzed = progress.analyzed
+        let cached = store.loadAnalysis(for: item.id)
+        let canAnalyze = wantAnalyzed && cached != nil && !(cached!.result.segments.isEmpty)
+
+        var start = progress.segmentIndex
+        // 保存的分声模式与当前可用缓存不一致：用阅读段落重新映射，避免索引串位
+        if wantAnalyzed != canAnalyze, let para = progress.paragraphIndex {
+            let texts = canAnalyze ? cached!.result.segments.map { $0.text } : TextChunker().chunk(text)
+            let paras = ChapterLocator.paragraphs(of: text)
+            var found = 0
+            for (i, segText) in texts.enumerated() {
+                guard let p = ChapterLocator.paragraphIndex(forSegmentText: segText, paragraphs: paras) else { continue }
+                if p >= para { found = i; break }
+                found = i
+            }
+            start = found
+        }
+
+        activeTitle = item.name
+        currentDocumentId = item.id.uuidString
+        useAnalyzedPlayback = canAnalyze
+
+        if canAnalyze, let a = cached?.result {
+            let safeStart = max(0, min(start, a.segments.count - 1))
+            activeChapter = ChapterLocator.describe(segmentText: a.segments[safeStart].text, fullText: text)
+            // 分声角色声音分配（无手选覆盖，走自动）
+            if !a.roles.isEmpty {
+                let assign = TTSPlayer.assignVoicesAndPitches(roles: a.roles)
+                var roleVoices: [String: AVSpeechSynthesisVoice] = [:]
+                var pitches: [String: Float] = [:]
+                var genders: [String: Gender] = [:]
+                for role in a.roles {
+                    roleVoices[role.id] = assign.voices[role.id]
+                    pitches[role.id] = assign.pitches[role.id] ?? 1.0
+                    genders[role.id] = role.gender
+                }
+                setRoleGenders(genders)
+                setRoleVoices(roleVoices)
+                setRolePitches(pitches)
+            }
+            playSegments(a.segments, startIndex: safeStart, cloud: cloud)
+        } else {
+            let chunks = TextChunker().chunk(text)
+            guard !chunks.isEmpty else { return false }
+            let safeStart = max(0, min(start, chunks.count - 1))
+            activeChapter = ChapterLocator.describe(segmentText: chunks[safeStart], fullText: text)
+            playPlain(chunks, startIndex: safeStart, cloud: cloud)
+        }
+        AppLogger.log("resumeLastBook: \(item.name) start=\(start) analyzed=\(canAnalyze)")
+        return true
     }
 
     private enum PlayMode { case plain, segments }

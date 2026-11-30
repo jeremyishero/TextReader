@@ -42,10 +42,24 @@ struct ReadingView: View {
         store.documents.first { $0.id == item.id }?.progress
     }
 
+    /// 上次读到的位置对应章节（用于左上角 Banner 显示"第N章 标题"）。
+    /// 分声模式取解析段的文本，普通模式取分块文本；两者都按保存时的模式还原。
+    private var entryChapterText: String? {
+        guard let p = entryProgress else { return nil }
+        let segTexts: [String]
+        if p.analyzed, let a = analysis, !a.segments.isEmpty {
+            segTexts = a.segments.map { $0.text }
+        } else {
+            segTexts = TextChunker().chunk(text)
+        }
+        guard segTexts.indices.contains(p.segmentIndex) else { return nil }
+        return ChapterLocator.describe(segmentText: segTexts[p.segmentIndex], fullText: text)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let p = entryProgress {
-                BannerView(text: "上次读到第 \(p.segmentIndex + 1) 段") {
+                BannerView(text: "上次读到第 \(p.segmentIndex + 1) 段" + (entryChapterText.map { " · \($0)" } ?? "")) {
                     pendingStart = p.segmentIndex
                     pendingStartAnalyzed = p.analyzed   // 按保存时的分声模式还原分段体系
                     entryProgress = nil                // 用过即隐藏，避免朗读推进时反复刷新
@@ -855,6 +869,11 @@ struct ReadingView: View {
         // 否则（别的书在播、只是切进来看一眼）只显示「播放本书」。
         player.activeTitle = item.name
         player.currentDocumentId = item.id.uuidString
+        // 播放条上方显示当前章节
+        var startSegText: String? = nil
+        if canAnalyze, let a = analysis, start < a.segments.count { startSegText = a.segments[start].text }
+        else if !canAnalyze, start < chunks.count { startSegText = chunks[start] }
+        player.activeChapter = ChapterLocator.describe(segmentText: startSegText, fullText: text)
 
         let cloud = cloudEnabled
 

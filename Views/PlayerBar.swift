@@ -7,9 +7,22 @@ import AVFoundation
 struct PlayerBar: View {
     @EnvironmentObject var player: TTSPlayer
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var store: DocumentStore
 
     var body: some View {
         VStack(spacing: 6) {
+            // 当前朗读的书名与章节（主界面/阅读页均显示），未起播时隐藏
+            if let title = player.activeTitle {
+                HStack(spacing: 6) {
+                    Image(systemName: "book.fill").font(.caption2).foregroundColor(.secondary)
+                    Text(title).font(.caption).fontWeight(.medium).lineLimit(1)
+                    if let chapter = player.activeChapter {
+                        Text("· \(chapter)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal)
+            }
             if shouldShowFullControls {
                 fullControls
             } else {
@@ -17,7 +30,13 @@ struct PlayerBar: View {
                 // 避免底部控制条显示成「在播这本书」而实际在播另一本，造成混淆。
                 HStack(spacing: 14) {
                     Button {
-                        player.requestStartPlayback(from: nil)
+                        // 阅读页注入了 handler 就用它（尊重该书的手选音色/解析模式）；
+                        // 否则（handler 为 nil）退回全局续播最近记录。
+                        if player.startPlaybackHandler != nil {
+                            player.requestStartPlayback(from: nil)
+                        } else {
+                            startOrResume()
+                        }
                     } label: {
                         Label("播放本书", systemImage: "play.fill")
                             .labelStyle(.titleAndIcon)
@@ -117,12 +136,24 @@ struct PlayerBar: View {
     // MARK: 主播放按钮：播放 / 继续 / 停止
 
     private func toggleMainPlay() {
+        startOrResume()
+    }
+
+    /// 播放/继续/停止：主界面无阅读页时，从最近进度续播（修复此前点播放无反应）。
+    private func startOrResume() {
         if player.isPlaying {
             player.stop()
         } else if player.isLoaded {
             player.resume()
-        } else {
+        } else if player.startPlaybackHandler != nil {
+            // 阅读页已注入：尊重当前书的手选音色/解析模式
             player.requestStartPlayback(from: nil)
+        } else {
+            // 主界面：自动接上次播放记录
+            if !player.resumeLastBook(store: store, settings: settings) {
+                // 没有进度记录时，若有注入 handler 则让它从头播；否则提示
+                player.requestStartPlayback(from: nil)
+            }
         }
     }
 }
