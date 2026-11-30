@@ -17,18 +17,13 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: .
-        excludes:
-          - Packages
-          - .github
-          - .git
-          - Vendor
-          - diag
-          - "*.xcframework.zip"
-          - README.md
-          - Info.plist
-          - Scripts
-          - BundledVoicePacks   # 必须排除：否则 9 个包的同名文件(lexicon.txt/model.onnx…)平铺冲突
+      # 显式列出源码目录：xcodegen 新版对 `path: .` 会把子目录 swift 文件引用成根目录，
+      # 导致 CI 报 "Build input files cannot be found: .../AnalysisView.swift"。
+      - path: TextReaderApp.swift
+      - path: Models
+      - path: Views
+      - path: Services
+      - path: Assets.xcassets
       # 内置语音包（随版本分发，无需用户导入）：folder reference 保持目录结构
       - path: BundledVoicePacks
         type: folder
