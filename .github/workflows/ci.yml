@@ -67,6 +67,19 @@ jobs:
           du -sh BundledVoicePacks
           ls BundledVoicePacks
 
+      - name: Flatten Swift sources to repo root
+        run: |
+          # xcodegen 对 `path: .` 会把子目录 swift 引用成根目录同名文件；
+          # 把 Models/Views/Services 下的 swift 平铺到根目录以匹配工程引用。
+          for d in Models Views Services; do
+            [ -d "$d" ] || continue
+            for f in "$d"/*.swift; do
+              [ -f "$f" ] || continue
+              cp "$f" "$(basename "$f")"
+            done
+          done
+          ls *.swift
+
       - name: Generate Xcode project
         run: xcodegen generate
 
