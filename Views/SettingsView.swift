@@ -4,6 +4,7 @@ import CoreLogic
 
 struct SettingsView: View {
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var countdown: CountdownManager
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var offlineMgr = OfflineTTSManager.shared
     @State private var showPackImporter = false
@@ -134,6 +135,45 @@ struct SettingsView: View {
                             .controlSize(.small)
                     }
                     Text("0.5 起步，0.25 一档：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0 / 2.25 / 2.5 / 2.75 / 3.0")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+
+                Section("朗读倒计时") {
+                    Stepper(value: $settings.countdownMinutes, in: 0...360, step: 1) {
+                        if settings.countdownMinutes == 0 {
+                            Text("倒计时：关闭")
+                        } else {
+                            Text("倒计时：\(settings.countdownMinutes) 分钟")
+                        }
+                    }
+                    .onChange(of: settings.countdownMinutes) { _, _ in countdown.settingsChanged() }
+                    Text("开始朗读后计时；到点自动停止朗读并退到后台。0 = 不启用，1–360 分钟。")
+                        .font(.caption2).foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        ForEach([0, 15, 30, 60, 120], id: \.self) { m in
+                            Button(m == 0 ? "关闭" : "\(m)分") {
+                                settings.countdownMinutes = m
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .onChange(of: settings.countdownMinutes) { _, _ in countdown.settingsChanged() }
+                }
+
+                Section("阅读背景色") {
+                    ColorPicker("正文背景色", selection: Binding(
+                        get: { Color(hex: settings.readingBgHex) },
+                        set: { settings.readingBgHex = $0.hexString }))
+                    HStack {
+                        Text("当前：#\(settings.readingBgHex)")
+                            .font(.caption).foregroundColor(.secondary)
+                        Spacer()
+                        Button("恢复护眼黄绿") { settings.readingBgHex = "C7EDCC" }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    Text("默认 #C7EDCC（防近视黄绿色）。仅影响小说正文背景，不影响其它页面。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
 

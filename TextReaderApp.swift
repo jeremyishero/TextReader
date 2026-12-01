@@ -3,13 +3,20 @@ import AVFoundation
 
 @main
 struct TextReaderApp: App {
-    @StateObject private var store = DocumentStore()
-    @StateObject private var player = TTSPlayer()
-    @StateObject private var settings = AppSettings()
+    @StateObject private var store: DocumentStore
+    @StateObject private var player: TTSPlayer
+    @StateObject private var settings: AppSettings
+    @StateObject private var countdown: CountdownManager
 
     init() {
         CrashReporter.install()
         AppLogger.shared.markLaunch()
+        let p = TTSPlayer()
+        let s = AppSettings()
+        _store = StateObject(wrappedValue: DocumentStore())
+        _player = StateObject(wrappedValue: p)
+        _settings = StateObject(wrappedValue: s)
+        _countdown = StateObject(wrappedValue: CountdownManager(player: p, settings: s))
     }
 
     var body: some Scene {
@@ -22,6 +29,7 @@ struct TextReaderApp: App {
             .environmentObject(store)
             .environmentObject(player)
             .environmentObject(settings)
+            .environmentObject(countdown)
             // 内存警告是「后台朗读被 jetsam 杀掉」的直接前兆：记录 + 主动释放缓存引擎，
             // 避免实例累积把 App 顶到内存上限被系统无声杀掉（SIGKILL 无崩溃日志）。
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in

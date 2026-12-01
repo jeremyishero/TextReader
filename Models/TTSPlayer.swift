@@ -187,6 +187,8 @@ final class TTSPlayer: NSObject, ObservableObject {
 
     // 全局播放条共享状态（App 各界面共用同一个 player 实例）
     @Published var useAnalyzedPlayback: Bool = false   // 角色分声开关（阅读页与全局播放条共享）
+    /// 播放会话结束计数：stop()/自然播完时 +1，供倒计时管理器区分「暂停」与「结束」。
+    @Published var sessionEnded: Int = 0
     @Published var activeTitle: String? = nil           // 当前正在朗读的文档标题（播放条显示）
     /// 当前正在朗读的章节（播放条显示，如"第3章 369 洞府"）；nil 表示未知/无章节。
     @Published var activeChapter: String? = nil
@@ -605,6 +607,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         synth.stopSpeaking(at: .immediate)
         audioPlayer = nil
         currentDocumentId = nil   // 停止即结束本次播放会话，当前书标记清空
+        sessionEnded += 1
         isPlaying = false
         // 清空已装载内容：停止即结束本次播放会话，让 isLoaded 归 false。
         // 否则播放条会显示「继续」并走 resume()，而此时已无内容可续（既不会重播、也跳不到断点）。
@@ -619,6 +622,7 @@ final class TTSPlayer: NSObject, ObservableObject {
     }
 
     private func finish() {
+        sessionEnded += 1
         isPlaying = false
         currentSegmentIndex = -1
         nowSpeakingText = nil

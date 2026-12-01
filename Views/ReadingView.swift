@@ -82,6 +82,7 @@ struct ReadingView: View {
                                 ParagraphRow(text: paragraphs[idx],
                                              isHighlighted: highlightIndex == idx,
                                              index: idx,
+                                             backgroundColor: Color(hex: settings.readingBgHex),
                                              onPlayFromHere: {
                                                 playFromParagraph(idx)
                                              })
@@ -993,13 +994,15 @@ private struct ParagraphRow: View {
     let text: String
     let isHighlighted: Bool
     let index: Int
+    var backgroundColor: Color = .clear
     var onPlayFromHere: (() -> Void)? = nil
 
     var body: some View {
         Text(text)
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHighlighted ? Color.yellow.opacity(0.30) : Color.clear)
+            .background(backgroundColor)
+            .overlay(isHighlighted ? Color.yellow.opacity(0.30) : Color.clear)
             .cornerRadius(6)
             .textSelection(.enabled)
             .id(index)

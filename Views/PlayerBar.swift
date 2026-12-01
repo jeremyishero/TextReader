@@ -8,6 +8,7 @@ struct PlayerBar: View {
     @EnvironmentObject var player: TTSPlayer
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var store: DocumentStore
+    @EnvironmentObject var countdown: CountdownManager
 
     var body: some View {
         VStack(spacing: 6) {
@@ -18,6 +19,10 @@ struct PlayerBar: View {
                     Text(title).font(.caption).fontWeight(.medium).lineLimit(1)
                     if let chapter = player.activeChapter {
                         Text("· \(chapter)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    }
+                    if countdown.isCounting {
+                        Text("· 剩余 \(countdown.remainingSeconds / 60)分\(countdown.remainingSeconds % 60)秒")
+                            .font(.caption).foregroundColor(.orange).lineLimit(1)
                     }
                     Spacer()
                 }

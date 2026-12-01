@@ -16,6 +16,11 @@ final class AppSettings: ObservableObject {
     /// 章节间停顿（秒）：读到「第X章/回/卷」开头时使用的停顿；默认 0（0–10）
     @Published var chapterPause: Double = 0 { didSet { save("chapterPause", chapterPause) } }
 
+    /// 朗读倒计时（分钟）：播放开始后计时，到点自动停止朗读并退到后台；0 = 不启用。范围 1–360。
+    @Published var countdownMinutes: Int = 0 { didSet { save("countdownMinutes", countdownMinutes) } }
+    /// 阅读页正文背景色（十六进制 RGB，如 C7EDCC 护眼黄绿）；用字符串持久化，Color 不可直接存。
+    @Published var readingBgHex: String = "C7EDCC" { didSet { save("readingBgHex", readingBgHex) } }
+
     // MARK: 按语言选声（v1 手动在设置里选声，朗读时按文本自动切换）
     @Published var voiceZhHans: String? { didSet { save("voiceZhHans", voiceZhHans) } }
     @Published var voiceZhHant: String? { didSet { save("voiceZhHant", voiceZhHant) } }
@@ -107,6 +112,13 @@ final class AppSettings: ObservableObject {
             if let p = d.object(forKey: "paragraphPause") as? Double { paragraphPause = min(max(p, 0), 5) }
             if let c = d.object(forKey: "chapterPause") as? Double { chapterPause = min(max(c, 0), 10) }
         }
+        // 倒计时范围 0（关闭）或 1–360 分钟，越界值钳到 0
+        if d.object(forKey: "countdownMinutes") != nil {
+            let m = d.integer(forKey: "countdownMinutes")
+            countdownMinutes = (m == 0 || (1...360).contains(m)) ? m : 0
+        }
+        if let hex = d.string(forKey: "readingBgHex"), !hex.isEmpty { readingBgHex = hex }
+
         voiceZhHans = d.string(forKey: "voiceZhHans")
         voiceZhHant = d.string(forKey: "voiceZhHant")
         voiceEn = d.string(forKey: "voiceEn")
