@@ -910,7 +910,9 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 以便预取段在播放前就完成构建，避免每段切换时的构建延迟。
     private func buildUtterance(for idx: Int, text: String) -> AVSpeechUtterance {
         var content = text
-        var postDelay: TimeInterval = 0.06
+        // 段间无固有延迟：此前每段固定 0.06s，连读时积累成明显停顿。
+        // 只有用户显式设置了 paragraphPause/chapterPause 或段落带停顿标记时才停顿。
+        var postDelay: TimeInterval = 0
         // 章节开头（第X章/回/卷）→ 章节间停顿；段落末尾标记 → 段落间停顿
         let isChapterStart = content.range(of: #"^\s*第[一二三四五六七八九十百千0-9]+[章回卷]"#,
                                            options: .regularExpression) != nil
@@ -943,7 +945,9 @@ final class TTSPlayer: NSObject, ObservableObject {
             let rolePitch = rolePitches[seg.characterId ?? ""] ?? 1.0
             utterance.pitchMultiplier = min(max(prosody.pitch * rolePitch, 0.5), 2.0)
         case .plain:
-            utterance.voice = voiceForText(text) ?? defaultVoice
+            // 分声关闭 = 旁白单人朗读：固定使用旁白声（defaultVoice），
+            // 不再按文本语言自动切声（voiceForText），全程只有一个声音。
+            utterance.voice = defaultVoice
             utterance.rate = internalRate
         }
         return utterance
@@ -1010,14 +1014,15 @@ final class TTSPlayer: NSObject, ObservableObject {
         speakCurrent()
     }
 
-    /// 离线/云端音频路径的段间停顿：按刚读完的段落文本判定（章节开头 → 章节停顿；其余 → 短间隔）。
+    /// 离线/云端音频路径的段间停顿：按刚读完的段落文本判定（章节开头 → 章节停顿）。
+    /// 普通段落无固有延迟（此前固定 0.06s 造成连读停顿），只有用户显式设置才停顿。
     private func pauseAfterCurrentSegment() -> TimeInterval {
-        guard let raw = currentText() else { return 0.06 }
+        guard let raw = currentText() else { return 0 }
         // 与系统声路径一致：只认段首「第X章/回/卷」，避免段中提及章回名时误判成长停顿
         if raw.range(of: #"^\s*第[一二三四五六七八九十百千0-9]+[章回卷]"#, options: .regularExpression) != nil {
             return max(paragraphPause, chapterPause)
         }
-        return 0.06
+        return 0
     }
 }
 
