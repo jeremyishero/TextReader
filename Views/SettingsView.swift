@@ -146,7 +146,7 @@ struct SettingsView: View {
                             Text("倒计时：\(settings.countdownMinutes) 分钟")
                         }
                     }
-                    .onChange(of: settings.countdownMinutes) { _, _ in countdown.settingsChanged() }
+                    .onChange(of: settings.countdownMinutes) { _ in countdown.settingsChanged() }
                     Text("开始朗读后计时；到点自动停止朗读并退到后台。0 = 不启用，1–360 分钟。")
                         .font(.caption2).foregroundColor(.secondary)
                     HStack(spacing: 8) {
@@ -158,7 +158,7 @@ struct SettingsView: View {
                             .controlSize(.small)
                         }
                     }
-                    .onChange(of: settings.countdownMinutes) { _, _ in countdown.settingsChanged() }
+                    .onChange(of: settings.countdownMinutes) { _ in countdown.settingsChanged() }
                 }
 
                 Section("阅读背景色") {
