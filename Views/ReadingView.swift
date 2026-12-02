@@ -38,6 +38,8 @@ struct ReadingView: View {
     @State private var entryProgress: ReadingProgress? = nil   // 进入页面时的进度快照（Banner 只显示一次）
     @State private var showBars = true                 // 顶部工具栏/底部播放条：10 秒无触摸后隐藏
     @State private var idleTask: Task<Void, Never>?    // 空闲隐藏计时器
+    @StateObject private var scrollTracker = ScrollPositionTracker()  // 滚动位置候选（避免逐段 setState）
+    @State private var scrollSettleTask: Task<Void, Never>?           // 滚动停止后统一提交位置
 
     /// item 是进入页面时的值快照；进度写入 store 后不会回写到 item，
     /// 因此统一从 store 取最新进度，保证续读用的是刚保存的值。
@@ -74,6 +76,18 @@ struct ReadingView: View {
         player.barsHidden = false
     }
 
+    /// 滚动停止 0.4 秒后一次性提交阅读位置，避免逐段 onAppear 频繁 setState 导致卡顿。
+    private func scheduleScrollSettle() {
+        scrollSettleTask?.cancel()
+        scrollSettleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let candidate = scrollTracker.candidate else { return }
+            if lastVisibleParagraph != candidate {
+                lastVisibleParagraph = candidate
+            }
+        }
+    }
+
     /// 上次读到的位置对应章节（用于左上角 Banner 显示"第N章 标题"）。
     /// 分声模式取解析段的文本，普通模式取分块文本；两者都按保存时的模式还原。
     private var entryChapterText: String? {
@@ -90,7 +104,8 @@ struct ReadingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let p = entryProgress {
+            // 顶部进度 + 继续朗读按钮：与工具栏一起隐藏/显现
+            if showBars, let p = entryProgress {
                 BannerView(text: "上次读到第 \(p.segmentIndex + 1) 段" + (entryChapterText.map { " · \($0)" } ?? "")) {
                     pendingStart = p.segmentIndex
                     pendingStartAnalyzed = p.analyzed   // 按保存时的分声模式还原分段体系
@@ -118,16 +133,21 @@ struct ReadingView: View {
                                              onPlayFromHere: {
                                                 playFromParagraph(idx)
                                              })
-                                    // 手动滚动阅读时记录可见段落；朗读中由 onReceive 的高亮链路负责，避免互相覆盖
+                                    // 手动滚动阅读时记录可见段落；朗读中由 onReceive 的高亮链路负责，避免互相覆盖。
+                                    // 关键：滚动时每段都会 onAppear，直接写 @State 会频繁触发整页重算造成卡顿；
+                                    // 这里先写入不触发刷新的候选缓存，滚动停止后再统一提交。
                                     .onAppear {
-                                        if !player.isPlaying { lastVisibleParagraph = idx }
+                                        if !player.isPlaying {
+                                            scrollTracker.candidate = idx
+                                            scheduleScrollSettle()
+                                        }
                                     }
                             }
                         }
                         .padding()
                     }
-                    // 滚动正文也算触摸：重置工具栏空闲计时
-                    .simultaneousGesture(DragGesture().onEnded { _ in wakeBars() })
+                    // 注意：上下滑动(滚动)刻意不唤醒工具栏——阅读时不应被按钮打扰；
+                    // 只有点击/其它触摸才唤醒（见最外层 TapGesture）。
                     .onReceive(player.$nowSpeakingText) { speaking in
                         guard let speaking, !speaking.isEmpty else { return }
                         let idx = paragraphIndex(for: speaking)
@@ -283,6 +303,8 @@ struct ReadingView: View {
         .onDisappear {
             saveProgressNow()
             stopIdleTimer()   // 离开阅读页恢复工具栏（避免主界面播放条被隐藏）
+            scrollSettleTask?.cancel()
+            scrollSettleTask = nil
             player.onIndexChange = nil
             player.onCloudFallback = nil
             player.startPlaybackHandler = nil
