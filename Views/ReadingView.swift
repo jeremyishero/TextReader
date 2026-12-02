@@ -7,6 +7,7 @@ struct ReadingView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var player: TTSPlayer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     let item: DocumentItem
 
     @State private var text: String = ""
@@ -35,11 +36,42 @@ struct ReadingView: View {
     @State private var restoreParagraph: Int? = nil            // 重进时要滚回的段落
     @State private var pendingStartAnalyzed: Bool? = nil       // 断点续读保存时的分声模式
     @State private var entryProgress: ReadingProgress? = nil   // 进入页面时的进度快照（Banner 只显示一次）
+    @State private var showBars = true                 // 顶部工具栏/底部播放条：10 秒无触摸后隐藏
+    @State private var idleTask: Task<Void, Never>?    // 空闲隐藏计时器
 
     /// item 是进入页面时的值快照；进度写入 store 后不会回写到 item，
     /// 因此统一从 store 取最新进度，保证续读用的是刚保存的值。
     private var currentProgress: ReadingProgress? {
         store.documents.first { $0.id == item.id }?.progress
+    }
+
+    /// 阅读页整屏背景：深色模式固定黑底白字；浅色模式用用户设置的护眼色。
+    private var readingBackground: Color {
+        colorScheme == .dark ? Color.black : Color(hex: settings.readingBgHex)
+    }
+    private var readingTextColor: Color {
+        colorScheme == .dark ? Color.white : Color.primary
+    }
+
+    // MARK: 工具栏自动隐藏（10 秒无触摸）
+    /// 有触摸/点击：立即显示工具栏并重置 10 秒计时
+    private func wakeBars() {
+        showBars = true
+        player.barsHidden = false
+        idleTask?.cancel()
+        idleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)   // 10 秒
+            guard !Task.isCancelled else { return }
+            showBars = false
+            player.barsHidden = true     // 跨层通知根视图的底部播放条隐藏
+        }
+    }
+
+    private func stopIdleTimer() {
+        idleTask?.cancel()
+        idleTask = nil
+        showBars = true
+        player.barsHidden = false
     }
 
     /// 上次读到的位置对应章节（用于左上角 Banner 显示"第N章 标题"）。
@@ -82,7 +114,7 @@ struct ReadingView: View {
                                 ParagraphRow(text: paragraphs[idx],
                                              isHighlighted: highlightIndex == idx,
                                              index: idx,
-                                             backgroundColor: Color(hex: settings.readingBgHex),
+                                             textColor: readingTextColor,
                                              onPlayFromHere: {
                                                 playFromParagraph(idx)
                                              })
@@ -94,6 +126,8 @@ struct ReadingView: View {
                         }
                         .padding()
                     }
+                    // 滚动正文也算触摸：重置工具栏空闲计时
+                    .simultaneousGesture(DragGesture().onEnded { _ in wakeBars() })
                     .onReceive(player.$nowSpeakingText) { speaking in
                         guard let speaking, !speaking.isEmpty else { return }
                         let idx = paragraphIndex(for: speaking)
@@ -117,9 +151,13 @@ struct ReadingView: View {
                 }
             }
         }
+        // 整屏统一背景（深色模式黑底、浅色模式护眼色），段间不再露出系统底色
+        .background(readingBackground.ignoresSafeArea())
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { readerToolbar }
+        .toolbar { if showBars { readerToolbar } }
+        // 任意触摸/点击都重置空闲计时，并立即显示工具栏
+        .simultaneousGesture(TapGesture().onEnded { wakeBars() })
         .overlay { feedbackOverlay }
         .alert(
             "解析失败",
@@ -210,6 +248,7 @@ struct ReadingView: View {
         .task { loadText() }
         .onAppear {
             configurePlayer()
+            wakeBars()   // 进入阅读页开始 10 秒空闲计时
             // 仅记录「当前显示的是哪本书的阅读页」，不再在这里改写 activeTitle——
             // 否则只是「看一眼」另一本在播的书，底部的播放条标题就会被改成这本书，
             // 造成「好像在读这本书」的错觉。activeTitle 只在真正起播本书时才设置。
@@ -243,6 +282,7 @@ struct ReadingView: View {
         }
         .onDisappear {
             saveProgressNow()
+            stopIdleTimer()   // 离开阅读页恢复工具栏（避免主界面播放条被隐藏）
             player.onIndexChange = nil
             player.onCloudFallback = nil
             player.startPlaybackHandler = nil
@@ -994,14 +1034,15 @@ private struct ParagraphRow: View {
     let text: String
     let isHighlighted: Bool
     let index: Int
-    var backgroundColor: Color = .clear
+    var textColor: Color = .primary
     var onPlayFromHere: (() -> Void)? = nil
 
     var body: some View {
         Text(text)
+            .foregroundColor(textColor)
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(backgroundColor)
+            // 背景整屏统一（在最外层 VStack 设置），这里只保留朗读高亮层
             .overlay(isHighlighted ? Color.yellow.opacity(0.30) : Color.clear)
             .cornerRadius(6)
             .textSelection(.enabled)

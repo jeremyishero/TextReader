@@ -11,6 +11,8 @@ struct PlayerBar: View {
     @EnvironmentObject var countdown: CountdownManager
 
     var body: some View {
+        Group {
+        if !player.barsHidden {
         VStack(spacing: 6) {
             // 当前朗读的书名与章节（主界面/阅读页均显示），未起播时隐藏
             if let title = player.activeTitle {
@@ -54,6 +56,8 @@ struct PlayerBar: View {
         }
         .padding(.vertical, 8)
         .background(.thinMaterial)
+        }
+        }
     }
 
     /// 是否显示完整播放控制（回退/播放·停止/前进/语速/分声/目录）：

@@ -198,6 +198,8 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 当前正在显示的阅读页所属文档 id（由 ReadingView 在 onAppear/onDisappear 维护）；
     /// nil 表示当前不在任何阅读页（如主界面/文档列表）。
     @Published var readingViewBookId: String? = nil
+    /// 阅读页 10 秒无触摸后隐藏工具栏时，跨层通知根视图的底部播放条同步隐藏。
+    @Published var barsHidden: Bool = false
     /// 由 ReadingView 注入：从指定段索引开始朗读（nil = 从头）；全局播放条在尚无内容时调用它
     var startPlaybackHandler: ((Int?) -> Void)?
     /// 由 ReadingView 注入：打开章节目录
