@@ -200,6 +200,9 @@ final class TTSPlayer: NSObject, ObservableObject {
     @Published var readingViewBookId: String? = nil
     /// 阅读页 10 秒无触摸后隐藏工具栏时，跨层通知根视图的底部播放条同步隐藏。
     @Published var barsHidden: Bool = false
+
+    /// 静音保活：让系统显示锁屏/控制中心播放卡片（AVSpeechSynthesizer 自身不会触发）
+    private let silentKeeper = SilentAudioKeeper()
     /// 由 ReadingView 注入：从指定段索引开始朗读（nil = 从头）；全局播放条在尚无内容时调用它
     var startPlaybackHandler: ((Int?) -> Void)?
     /// 由 ReadingView 注入：打开章节目录
@@ -540,6 +543,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         self.mode = .segments
         currentIndex = max(0, min(startIndex, segments.count - 1))
         isPlaying = true
+        silentKeeper.start()      // 静音保活 → 锁屏/控制中心显示播放卡片
         updateNowPlaying()
         speakCurrent()
     }
@@ -556,6 +560,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         self.mode = .plain
         currentIndex = max(0, min(startIndex, chunks.count - 1))
         isPlaying = true
+        silentKeeper.start()      // 静音保活 → 锁屏/控制中心显示播放卡片
         updateNowPlaying()
         speakCurrent()
     }
@@ -563,6 +568,7 @@ final class TTSPlayer: NSObject, ObservableObject {
     func pause() {
         AppLogger.log("pause called")
         audioPlayer?.pause()
+        silentKeeper.pause()      // 暂停静音但保留播放器 → 锁屏卡片保留，可点继续
         synth.pauseSpeaking(at: .word)
         isPlaying = false
         updateNowPlaying()
@@ -571,6 +577,7 @@ final class TTSPlayer: NSObject, ObservableObject {
     func resume() {
         AppLogger.log("resume called")
         audioPlayer?.play()
+        silentKeeper.resume()     // 恢复静音保活
         synth.continueSpeaking()
         isPlaying = true
         updateNowPlaying()
@@ -606,6 +613,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         AppLogger.log("stop called (isPlaying=\(isPlaying) idx=\(currentIndex))")
         resetPipeline()
         audioPlayer?.stop()
+        silentKeeper.stop()       // 停止静音保活 → 锁屏卡片消失
         synth.stopSpeaking(at: .immediate)
         audioPlayer = nil
         currentDocumentId = nil   // 停止即结束本次播放会话，当前书标记清空
@@ -626,8 +634,10 @@ final class TTSPlayer: NSObject, ObservableObject {
     private func finish() {
         sessionEnded += 1
         isPlaying = false
+        silentKeeper.stop()       // 自然读完：停止保活，锁屏卡片消失
         currentSegmentIndex = -1
         nowSpeakingText = nil
+        updateNowPlaying()
     }
 
     // MARK: 锁屏 / 后台（最小化）媒体控制
@@ -686,9 +696,16 @@ final class TTSPlayer: NSObject, ObservableObject {
         var info: [String: Any] = [:]
         info[MPMediaItemPropertyTitle] = activeTitle ?? "朗读"
         info[MPMediaItemPropertyArtist] = "TextReader"
+        if let chapter = activeChapter {
+            info[MPMediaItemPropertyAlbumTitle] = chapter
+        }
         if let ap = audioPlayer, ap.duration > 0 {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = ap.currentTime
             info[MPMediaItemPropertyPlaybackDuration] = ap.duration
+        } else {
+            // 系统 TTS 路径无时间轴：给一个占位时长，确保锁屏卡片正常渲染（含进度条）
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0
+            info[MPMediaItemPropertyPlaybackDuration] = 3600
         }
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
