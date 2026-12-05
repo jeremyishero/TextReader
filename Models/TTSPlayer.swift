@@ -109,6 +109,9 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 若逻辑上在播放但既无系统声、也无音频播放器在发声，连续 2 次判定卡住→主动推进下一段。
     private var watchdogTask: Task<Void, Never>?
     private var stalledCount = 0
+    /// 当前正在朗读的 utterance（弱引用）。didFinish 时校验身份，杜绝 stop 后旧 utterance 的
+    /// 延迟回调在重新起播后误触发 advance 导致跳段/卡住。
+    private weak var currentUtterance: AVSpeechUtterance?
     /// 后台保活任务：audio 后台模式虽允许播放，但申请后台任务可降低被系统挂起/回收的概率。
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var segments: [SpeechSegment] = []
@@ -186,7 +189,9 @@ final class TTSPlayer: NSObject, ObservableObject {
     }
 
     // 全局播放条共享状态（App 各界面共用同一个 player 实例）
-    @Published var useAnalyzedPlayback: Bool = false   // 角色分声开关（阅读页与全局播放条共享）
+    /// 角色分声开关（阅读页与全局播放条共享）。初值取用户上次手动选择的偏好（UserDefaults），
+    /// 使新进入 APP 时沿用上次选择；运行时的按进度还原/缓存降级只改此值，不写回偏好。
+    @Published var useAnalyzedPlayback: Bool = UserDefaults.standard.bool(forKey: "useAnalyzedPlayback")
     /// 播放会话结束计数：stop()/自然播完时 +1，供倒计时管理器区分「暂停」与「结束」。
     @Published var sessionEnded: Int = 0
     @Published var activeTitle: String? = nil           // 当前正在朗读的文档标题（播放条显示）
@@ -361,18 +366,21 @@ final class TTSPlayer: NSObject, ObservableObject {
             while true {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                // 仅后台需要看门狗：前台 didFinish 可靠，且避免误判打断正常朗读
-                guard self.isPlaying, !self.isSceneActive else { self.stalledCount = 0; continue }
+                // 前台/后台都需要看门狗：实测 stop 后重新起播时 didFinish 偶发不触发，
+                // 前台此前完全不检测 → 表现为「卡住像死了」且无自愈。
+                guard self.isPlaying else { self.stalledCount = 0; continue }
                 // 有任意一种发声在进行就视为正常
                 if self.synth.isSpeaking || (self.audioPlayer?.isPlaying ?? false) {
                     self.stalledCount = 0
                     continue
                 }
-                // 逻辑在播却无声：累计计数，连续 4 次（12 秒）才判定卡住，避免段间间隙误判
+                // 逻辑在播却无声：前台连续 3 次（9 秒）、后台连续 4 次（12 秒）判定卡住，
+                // 阈值大于任何段落/章节停顿，避免误判正常间隙。
+                let limit = self.isSceneActive ? 3 : 4
                 self.stalledCount += 1
-                if self.stalledCount >= 4 {
+                if self.stalledCount >= limit {
                     self.stalledCount = 0
-                    AppLogger.log("看门狗：后台无声卡住 idx=\(self.currentIndex) → 重新朗读本段")
+                    AppLogger.log("看门狗：无声卡住(scene=\(self.isSceneActive)) idx=\(self.currentIndex) → 重新朗读本段")
                     if let raw = self.currentText() {
                         self.synth.stopSpeaking(at: .immediate)
                         self.forceSpeakSystem(raw: raw, idx: self.currentIndex)
@@ -615,6 +623,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         audioPlayer?.stop()
         silentKeeper.stop()       // 停止静音保活 → 锁屏卡片消失
         synth.stopSpeaking(at: .immediate)
+        currentUtterance = nil    // 断开旧 utterance 引用，避免其延迟 didFinish 影响下次起播
         audioPlayer = nil
         currentDocumentId = nil   // 停止即结束本次播放会话，当前书标记清空
         sessionEnded += 1
@@ -736,6 +745,12 @@ final class TTSPlayer: NSObject, ObservableObject {
         prefetch(from: idx + 1)
     }
 
+    /// 统一 speak 入口：记录当前 utterance，供 didFinish 校验身份，避免旧回调误推进。
+    private func speakUtterance(_ u: AVSpeechUtterance) {
+        currentUtterance = u
+        synth.speak(u)
+    }
+
     /// 强制用系统声朗读本段，确保一定有 speak 推进流水线（避免卡死）。
     private func forceSpeakSystem(raw: String, idx: Int) {
         currentSegmentIndex = idx
@@ -743,7 +758,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         nowSpeakingText = raw
         onIndexChange?(idx, mode == .segments)
         updateNowPlaying()
-        synth.speak(buildUtterance(for: idx, text: raw))
+        speakUtterance(buildUtterance(for: idx, text: raw))
     }
 
     /// 给异步任务加超时：超时立即返回 nil，不等待原任务（原任务后台继续但不阻塞朗读）。
@@ -921,7 +936,7 @@ final class TTSPlayer: NSObject, ObservableObject {
         case .audio(let data, let fallback, let notice):
             playAudioData(data, fallbackText: fallback, notice: notice)
         case .utterance(let u):
-            synth.speak(u)
+            speakUtterance(u)
         }
     }
 
@@ -1021,7 +1036,7 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 本地合成（AVSpeechSynthesizer）。显示语速 × rateScale 换算为内部标度。
     /// 块尾带 "\n"（TextChunker 段落标记）→ 修剪并在读完后插入明显停顿，实现「按段停顿」。
     private func speakLocal(_ text: String) {
-        synth.speak(buildUtterance(for: currentIndex, text: text))
+        speakUtterance(buildUtterance(for: currentIndex, text: text))
     }
 
 
@@ -1047,7 +1062,21 @@ final class TTSPlayer: NSObject, ObservableObject {
 
 extension TTSPlayer: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in advance() }
+        Task { @MainActor in
+            // 只认当前 utterance 的完成回调：stop 后旧 utterance 的延迟 didFinish 必须忽略，
+            // 否则重新起播后会被旧回调误推进（表现为跳段/读一句就停/卡住）。
+            guard self.currentUtterance === utterance else { return }
+            self.currentUtterance = nil
+            self.advance()
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                                       didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            // stop/切章引发的取消：清掉对旧 utterance 的引用，不推进流水线。
+            if self.currentUtterance === utterance { self.currentUtterance = nil }
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,

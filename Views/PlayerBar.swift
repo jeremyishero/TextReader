@@ -94,7 +94,12 @@ struct PlayerBar: View {
 
             Spacer()
 
-            Toggle("分声", isOn: $player.useAnalyzedPlayback)
+            Toggle("分声", isOn: Binding(
+                get: { player.useAnalyzedPlayback },
+                set: { newValue in
+                    player.useAnalyzedPlayback = newValue
+                    settings.useAnalyzedPlayback = newValue   // 记住用户手动选择，下次进入 APP 沿用
+                }))
                 .toggleStyle(.button)
                 .controlSize(.small)
                 .disabled(player.activeTitle == nil)

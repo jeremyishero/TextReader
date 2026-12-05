@@ -16,10 +16,22 @@ final class SilentAudioKeeper {
     func start() {
         guard player == nil else { return }
         let session = AVAudioSession.sharedInstance()
+        // 用 .mixWithOthers 而非 .duckOthers：后者会压制同一会话里的 AVSpeechSynthesizer，
+        // 可能导致系统 TTS 读不出声、didFinish 不触发 → 表现为重新起播后卡住。
         if session.category != .playback {
-            try? session.setCategory(.playback, options: [.duckOthers])
+            do {
+                try session.setCategory(.playback, options: [.mixWithOthers])
+            } catch {
+                AppLogger.log("SilentAudioKeeper 设置音频会话失败: \(error.localizedDescription)")
+                return
+            }
         }
-        try? session.setActive(true)
+        do {
+            try session.setActive(true)
+        } catch {
+            AppLogger.log("SilentAudioKeeper 激活音频会话失败: \(error.localizedDescription)")
+            return
+        }
         guard let p = try? AVAudioPlayer(data: silentData) else { return }
         p.numberOfLoops = -1          // 无限循环（1 秒静音，循环无感知）
         p.volume = 0.0                // 双重保险：即使数据异常也不出声

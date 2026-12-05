@@ -20,6 +20,9 @@ final class AppSettings: ObservableObject {
     @Published var countdownMinutes: Int = 0 { didSet { save("countdownMinutes", countdownMinutes) } }
     /// 阅读页正文背景色（十六进制 RGB，如 C7EDCC 护眼黄绿）；用字符串持久化，Color 不可直接存。
     @Published var readingBgHex: String = "C7EDCC" { didSet { save("readingBgHex", readingBgHex) } }
+    /// 用户手动选择的分声偏好：下次进入 APP 沿用上次选择。只由用户切换 Toggle 时写入，
+    /// 不受「按进度还原」「解析缓存降级」等临时运行时状态影响。
+    @Published var useAnalyzedPlayback: Bool = false { didSet { save("useAnalyzedPlayback", useAnalyzedPlayback) } }
 
     // MARK: 按语言选声（v1 手动在设置里选声，朗读时按文本自动切换）
     @Published var voiceZhHans: String? { didSet { save("voiceZhHans", voiceZhHans) } }
@@ -118,6 +121,7 @@ final class AppSettings: ObservableObject {
             countdownMinutes = (m == 0 || (1...360).contains(m)) ? m : 0
         }
         if let hex = d.string(forKey: "readingBgHex"), !hex.isEmpty { readingBgHex = hex }
+        if d.object(forKey: "useAnalyzedPlayback") != nil { useAnalyzedPlayback = d.bool(forKey: "useAnalyzedPlayback") }
 
         voiceZhHans = d.string(forKey: "voiceZhHans")
         voiceZhHant = d.string(forKey: "voiceZhHant")

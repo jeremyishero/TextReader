@@ -399,7 +399,8 @@ struct ReadingView: View {
         if let cached = store.loadAnalysis(for: item.id) {
             analysis = cached.result
             analysisSource = cached.source
-            player.useAnalyzedPlayback = true
+            // 不再强制打开分声：分声开关尊重用户上次手动选择（由 TTSPlayer 从偏好初始化）。
+            // 解析结果仅作为可用能力缓存，是否启用由开关/进度模式决定。
         }
         // 恢复每文档的声音配置与黑白名单
         voiceOverrides = store.loadVoiceConfig(for: item.id)
@@ -1039,6 +1040,7 @@ struct ReadingView: View {
             analysis = res
             analysisSource = (useCloud && !cloudFailed) ? "cloud" : "local"
             player.useAnalyzedPlayback = true
+            settings.useAnalyzedPlayback = true   // 用户主动解析视为选择分声，写入偏好
             isAnalyzing = false
             // 解析结果按文档持久化：重进/重启后结果与圆灯颜色不丢失
             store.saveAnalysis(res, source: analysisSource ?? "local", for: item.id)
