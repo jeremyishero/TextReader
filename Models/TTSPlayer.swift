@@ -109,8 +109,9 @@ final class TTSPlayer: NSObject, ObservableObject {
     /// 若逻辑上在播放但既无系统声、也无音频播放器在发声，连续 2 次判定卡住→主动推进下一段。
     private var watchdogTask: Task<Void, Never>?
     private var stalledCount = 0
-    /// 当前正在朗读的 utterance（弱引用）。didFinish 时校验身份，杜绝 stop 后旧 utterance 的
-    /// 延迟回调在重新起播后误触发 advance 导致跳段/卡住。
+    /// 当前正在朗读的 utterance（弱引用，仅用于 didCancel 清理，不作 didFinish 准入校验）。
+    /// 注意：AVSpeechSynthesizer 可能替换传入的 utterance 实例，didFinish 用 === 身份校验
+    /// 会误杀正常完成回调 → advance 不执行 → 切章后流水线卡死。故 didFinish 只依赖 isPlaying。
     private weak var currentUtterance: AVSpeechUtterance?
     /// 后台保活任务：audio 后台模式虽允许播放，但申请后台任务可降低被系统挂起/回收的概率。
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -1063,10 +1064,10 @@ final class TTSPlayer: NSObject, ObservableObject {
 extension TTSPlayer: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            // 只认当前 utterance 的完成回调：stop 后旧 utterance 的延迟 didFinish 必须忽略，
-            // 否则重新起播后会被旧回调误推进（表现为跳段/读一句就停/卡住）。
-            guard self.currentUtterance === utterance else { return }
-            self.currentUtterance = nil
+            // 不校验 utterance 实例身份：AVSpeechSynthesizer 可能包装/替换实例，=== 严格比较
+            // 会误杀正常完成回调，导致切章后 advance 永不执行 → 流水线卡死十几分钟。
+            // 旧 stop 回调的误推进由 advance() 内的 isPlaying + 代次机制兜底。
+            if self.currentUtterance === utterance { self.currentUtterance = nil }
             self.advance()
         }
     }

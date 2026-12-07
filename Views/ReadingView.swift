@@ -489,6 +489,9 @@ struct ReadingView: View {
                                     analyzed: player.useAnalyzedPlayback)
         if player.isPlaying {
             pendingStart = seg
+            // 显式锁定起播模式：seg 是按当前播放模式算出的段索引，
+            // 若起播时被进度里的 analyzed 覆盖，索引体系错位 → 跳到错误章节/卡住。
+            pendingStartAnalyzed = player.useAnalyzedPlayback
             player.requestStartPlayback(from: seg)
         }
         showToast("已跳转到「\(ch.title)」")
@@ -917,16 +920,23 @@ struct ReadingView: View {
             return
         }
 
+        // 是否为用户显式指定的起点（目录 ▶︎ / 上一章 / 下一章）。
+        // 这类起点已按「当前模式」算好段索引，绝不能被下面的进度重映射覆盖。
+        let hasExplicitStart = (index != nil) || (pendingStart != nil)
         let base = index ?? pendingStart ?? saved?.segmentIndex ?? 0
-        // 模式与保存时不一致（典型：旧档存的是分声段，但重进后解析缓存暂不可用）时，
-        // 用阅读段落重新映射，避免把另一套体系的索引直接套过来导致「跳到书尾/开头」。
         var start = base
-        if let s = saved, s.analyzed != canAnalyze,
+        // 仅在「无显式起点」（断点续播 / Banner 续读）时，才在模式不一致时做重映射：
+        // 旧档存的是分声段索引，但重进后解析缓存暂不可用 → 用阅读段落重新映射，
+        // 避免把另一套体系的索引直接套过来导致「跳到书尾/开头」。
+        // 显式起点跳转若也重映射，会把用户选的章节起点覆盖成 saved 的阅读位置
+        // （表现为「播放的不是选择的章节」），故必须排除。
+        if !hasExplicitStart, let s = saved, s.analyzed != canAnalyze,
            let para = s.paragraphIndex,
            let mapped = nearestSegmentIndex(forParagraph: para) {
             start = mapped
         }
         start = max(0, min(start, total - 1))   // 索引范围校验，杜绝越界被静默钳到末尾
+        AppLogger.log("startPlayback start=\(start) total=\(total) analyzed=\(canAnalyze) explicit=\(hasExplicitStart) base=\(base)")
 
         // 真正起播本书时才更新「当前在朗读的标题 / 文档 id」——
         // 这样底部控制条只在本书确实是当前朗读对象时才显示完整控制，
