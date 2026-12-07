@@ -565,6 +565,13 @@ final class TTSPlayer: NSObject, ObservableObject {
         audioPlayer = nil
         synth.stopSpeaking(at: .immediate)
         resetPipeline()
+        // 普通朗读（分声关闭）不做角色分读：清空角色声音分配字典，释放常驻内存，
+        // 并确保 buildUtterance 的 .plain 分支不会误用残留角色音色。
+        roleVoices.removeAll()
+        rolePitches.removeAll()
+        roleGenders.removeAll()
+        manualOfflinePacks.removeAll()
+        manualSystemVoiceIds.removeAll()
         self.plainChunks = chunks
         self.mode = .plain
         currentIndex = max(0, min(startIndex, chunks.count - 1))
@@ -812,6 +819,18 @@ final class TTSPlayer: NSObject, ObservableObject {
         prepared.removeAll()
     }
 
+    /// 用户关闭分声时调用：清空全部角色分读状态（声音分配 / 性别 / 手工映射），
+    /// 释放内存并让后续朗读走纯旁白，不再做任何角色分读计算。
+    func clearRolePlaybackState() {
+        roleVoices.removeAll()
+        rolePitches.removeAll()
+        roleGenders.removeAll()
+        roleSlotVoices.removeAll()
+        manualOfflinePacks.removeAll()
+        manualSystemVoiceIds.removeAll()
+        refreshVoiceForUpcoming()
+    }
+
     /// 声音配置变更后调用：丢掉「当前段之后」已缓存的预取音频，让后续段用新声音重建。
     /// 当前正在朗读的段不受影响（读完当前段后切换，符合用户预期）。
     func refreshVoiceForUpcoming() {
@@ -866,7 +885,9 @@ final class TTSPlayer: NSObject, ObservableObject {
             mode: mode == .segments ? "seg" : "plain",
             manualPacks: manualOfflinePacks,
             manualSystemIds: manualSystemVoiceIds,
-            roleSlots: roleSlotVoices,
+            // 普通朗读（分声关闭）不按角色分读：不把角色槽拼进缓存键，
+            // 避免逐段遍历角色槽（长文本每段的 CPU 开销）。
+            roleSlots: mode == .segments ? roleSlotVoices : [:],
             defaultVoice: defaultVoice?.identifier,
             rate: rate
         )

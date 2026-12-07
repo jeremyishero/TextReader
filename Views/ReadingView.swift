@@ -520,6 +520,10 @@ struct ReadingView: View {
                         // 从本章开始朗读：把章节段落映射为朗读分段起点，并立即开始播放
                         Button {
                             showTOC = false
+                            // 右侧 ▶︎：播放与显示同时跳转到本章
+                            withAnimation { proxy.scrollTo(ch.index, anchor: .top) }
+                            highlightIndex = ch.index
+                            lastVisibleParagraph = ch.index
                             if let seg = nearestSegmentIndex(forParagraph: ch.index) {
                                 pendingStart = seg
                                 pendingStartAnalyzed = player.useAnalyzedPlayback
@@ -536,17 +540,21 @@ struct ReadingView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        // 视图跳转：滚动到该章节段落，并立即把「阅读位置」落盘
+                        // 左侧章节文字：只跳转「显示」，播放内容保持不变。
                         showTOC = false
                         highlightIndex = ch.index
                         lastVisibleParagraph = ch.index
-                        let seg = nearestSegmentIndex(forParagraph: ch.index) ?? 0
-                        store.updateReadingPosition(documentId: item.id,
-                                                    paragraphIndex: ch.index,
-                                                    segmentIndex: seg,
-                                                    analyzed: player.useAnalyzedPlayback)
                         withAnimation {
                             proxy.scrollTo(ch.index, anchor: .top)
+                        }
+                        // 仅在未朗读时落盘阅读位置，为下次续读定位；
+                        // 朗读中点击不写盘，避免覆盖正在播放的断点进度。
+                        if !player.isPlaying {
+                            let seg = nearestSegmentIndex(forParagraph: ch.index) ?? 0
+                            store.updateReadingPosition(documentId: item.id,
+                                                        paragraphIndex: ch.index,
+                                                        segmentIndex: seg,
+                                                        analyzed: player.useAnalyzedPlayback)
                         }
                         showToast("已定位到「\(ch.title)」")
                     }
@@ -664,6 +672,23 @@ struct ReadingView: View {
 
     // MARK: 播放器接线（进度记忆 + 云端 TTS）
 
+    /// 构建角色声音槽（仅分声开启时调用，避免普通朗读做无用的角色分读计算）。
+    private func buildRoleSlotVoices() -> [String: (packId: String, sid: Int32)] {
+        var slots: [String: (packId: String, sid: Int32)] = [:]
+        let protagonists = (analysis?.roles ?? []).filter { $0.identity == .protagonist }
+        let supporting = (analysis?.roles ?? []).filter { $0.identity == .supporting }
+        func add(_ roleIndex: Int, _ roles: [CharacterRole], _ pack: String, _ sid: Int) {
+            guard !pack.isEmpty, roles.indices.contains(roleIndex),
+                  OfflineTTSManager.shared.isInstalled(pack) else { return }
+            slots[roles[roleIndex].id] = (pack, Int32(sid))
+        }
+        add(0, protagonists, settings.protagonist1PackId, settings.protagonist1SID)
+        add(1, protagonists, settings.protagonist2PackId, settings.protagonist2SID)
+        add(0, supporting, settings.supporting1PackId, settings.supporting1SID)
+        add(1, supporting, settings.supporting2PackId, settings.supporting2SID)
+        return slots
+    }
+
     private func configurePlayer() {
         // 进度回调：节流 3 秒保存一次，避免频繁写盘。
         // 朗读段索引与阅读段落索引一起落盘，保证两条链路始终一致。
@@ -693,18 +718,11 @@ struct ReadingView: View {
         }
         // 主角/配角声音槽 → characterId 映射。按角色重要度(identity)取前2主角、前2配角，
         // 关联设置页里全局配置的 4 个声音；优先级低于角色面板手选(manualOfflinePacks)。
+        // 分声关闭时不做任何角色分读映射（省 CPU/内存），直接清空槽位。
         var slotVoices: [String: (packId: String, sid: Int32)] = [:]
-        let protagonists = (analysis?.roles ?? []).filter { $0.identity == .protagonist }
-        let supporting = (analysis?.roles ?? []).filter { $0.identity == .supporting }
-        func addSlot(_ roleIndex: Int, _ roles: [CharacterRole], _ pack: String, _ sid: Int) {
-            guard !pack.isEmpty, roles.indices.contains(roleIndex),
-                  OfflineTTSManager.shared.isInstalled(pack) else { return }
-            slotVoices[roles[roleIndex].id] = (pack, Int32(sid))
+        if player.useAnalyzedPlayback {
+            slotVoices = buildRoleSlotVoices()
         }
-        addSlot(0, protagonists, settings.protagonist1PackId, settings.protagonist1SID)
-        addSlot(1, protagonists, settings.protagonist2PackId, settings.protagonist2SID)
-        addSlot(0, supporting, settings.supporting1PackId, settings.supporting1SID)
-        addSlot(1, supporting, settings.supporting2PackId, settings.supporting2SID)
         player.roleSlotVoices = slotVoices
 
         // 离线语音包注入（优先于云端）：按角色性别池轮转分配——不同角色配不同声音
