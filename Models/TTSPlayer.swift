@@ -821,6 +821,10 @@ final class TTSPlayer: NSObject, ObservableObject {
 
     /// 用户关闭分声时调用：清空全部角色分读状态（声音分配 / 性别 / 手工映射），
     /// 释放内存并让后续朗读走纯旁白，不再做任何角色分读计算。
+    /// 注意：只清状态 + 取消旧预取，不主动启动新合成（prefetch）——
+    /// 这些字典操作是 O(角色数)，微秒级、全在主线程同步完成，不阻塞朗读；
+    /// 新预取由「当前段读完 → advance → speakCurrent」的自然流程重建，避免此处集中触发
+    /// 多路 VITS 合成造成瞬间 CPU 峰值。当前正在朗读的段完全不受影响。
     func clearRolePlaybackState() {
         roleVoices.removeAll()
         rolePitches.removeAll()
@@ -828,16 +832,21 @@ final class TTSPlayer: NSObject, ObservableObject {
         roleSlotVoices.removeAll()
         manualOfflinePacks.removeAll()
         manualSystemVoiceIds.removeAll()
-        refreshVoiceForUpcoming()
+        discardUpcomingPreparations()
+    }
+
+    /// 仅丢弃「当前段之后」的预取音频/任务，不启动新预取。
+    private func discardUpcomingPreparations() {
+        let keep = currentIndex
+        for (idx, t) in prepTasks where idx > keep { t.cancel() }
+        prepTasks = prepTasks.filter { $0.key <= keep }
+        prepared = prepared.filter { $0.key <= keep }
     }
 
     /// 声音配置变更后调用：丢掉「当前段之后」已缓存的预取音频，让后续段用新声音重建。
     /// 当前正在朗读的段不受影响（读完当前段后切换，符合用户预期）。
     func refreshVoiceForUpcoming() {
-        let keep = currentIndex
-        for (idx, t) in prepTasks where idx > keep { t.cancel() }
-        prepTasks = prepTasks.filter { $0.key <= keep }
-        prepared = prepared.filter { $0.key <= keep }
+        discardUpcomingPreparations()
         if isPlaying { prefetch(from: currentIndex + 1) }
     }
 

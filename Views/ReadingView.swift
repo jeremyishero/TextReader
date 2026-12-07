@@ -38,6 +38,8 @@ struct ReadingView: View {
     @State private var entryProgress: ReadingProgress? = nil   // 进入页面时的进度快照（Banner 只显示一次）
     @State private var showBars = true                 // 顶部工具栏/底部播放条：10 秒无触摸后隐藏
     @State private var idleTask: Task<Void, Never>?    // 空闲隐藏计时器
+    /// 左侧目录文字跳转后「仅显示、未落盘」的章节段落：停止播放/异常退出时落盘到此处。
+    @State private var pendingDisplayParagraph: Int? = nil
     @StateObject private var scrollTracker = ScrollPositionTracker()  // 滚动位置候选（避免逐段 setState）
     @State private var scrollSettleTask: Task<Void, Never>?           // 滚动停止后统一提交位置
 
@@ -275,6 +277,12 @@ struct ReadingView: View {
             player.readingViewBookId = item.id.uuidString
             player.openTOCHandler = { showTOC = true }
             player.startPlaybackHandler = { idx in self.startPlayback(from: idx) }
+        }
+        .onReceive(player.$sessionEnded) { _ in
+            // 用户点停止 / 全文读完：若此前有「仅显示未落盘」的目录跳转，
+            // 此时把进度更新到显示的章节（而非刚停止播放的旧章节）。
+            // 首次订阅会立即收到当前值，pendingDisplayParagraph 为 nil 时无副作用。
+            if pendingDisplayParagraph != nil { saveProgressNow() }
         }
         .onChange(of: scenePhase) { phase in
             // 记录生命周期：区分「被系统杀掉（冷启动）」与「中断暂停（热恢复）」
@@ -524,7 +532,13 @@ struct ReadingView: View {
                             withAnimation { proxy.scrollTo(ch.index, anchor: .top) }
                             highlightIndex = ch.index
                             lastVisibleParagraph = ch.index
+                            pendingDisplayParagraph = nil   // 显示与播放已同步，无需延后落盘
                             if let seg = nearestSegmentIndex(forParagraph: ch.index) {
+                                // 进度记忆立即更新到跳转处（段索引+显示段落一起落盘）
+                                store.updateReadingPosition(documentId: item.id,
+                                                            paragraphIndex: ch.index,
+                                                            segmentIndex: seg,
+                                                            analyzed: player.useAnalyzedPlayback)
                                 pendingStart = seg
                                 pendingStartAnalyzed = player.useAnalyzedPlayback
                                 // 直接本地起播，不绕全局 handler——避免 handler 未注入时"点播放没反应"，
@@ -547,9 +561,13 @@ struct ReadingView: View {
                         withAnimation {
                             proxy.scrollTo(ch.index, anchor: .top)
                         }
-                        // 仅在未朗读时落盘阅读位置，为下次续读定位；
-                        // 朗读中点击不写盘，避免覆盖正在播放的断点进度。
-                        if !player.isPlaying {
+                        // 未朗读：立即落盘阅读位置，为下次续读定位。
+                        // 朗读中：只记录显示跳转，不打断播放也不写盘；
+                        //   待停止播放 / 切后台 / 异常退出时由 saveProgressNow 落盘到此处。
+                        if player.isPlaying {
+                            pendingDisplayParagraph = ch.index
+                        } else {
+                            pendingDisplayParagraph = nil
                             let seg = nearestSegmentIndex(forParagraph: ch.index) ?? 0
                             store.updateReadingPosition(documentId: item.id,
                                                         paragraphIndex: ch.index,
@@ -768,6 +786,15 @@ struct ReadingView: View {
     }
 
     private func saveProgressNow() {
+        // 左侧目录文字跳转（只显示、未落盘）优先：停止播放 / 切后台 / 离开页面时，
+        // 把进度更新到用户最后「显示的章节」，而不是仍在播放的旧章节。
+        if let displayPara = pendingDisplayParagraph {
+            let seg = nearestSegmentIndex(forParagraph: displayPara) ?? currentProgress?.segmentIndex ?? 0
+            store.updateReadingPosition(documentId: item.id, paragraphIndex: displayPara,
+                                        segmentIndex: seg, analyzed: player.useAnalyzedPlayback)
+            pendingDisplayParagraph = nil
+            return
+        }
         let idx = player.currentSegmentIndex
         let para = lastVisibleParagraph ?? highlightIndex
         if idx >= 0 {
