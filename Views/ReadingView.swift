@@ -40,6 +40,11 @@ struct ReadingView: View {
     @State private var idleTask: Task<Void, Never>?    // 空闲隐藏计时器
     /// 左侧目录文字跳转后「仅显示、未落盘」的章节段落：停止播放/异常退出时落盘到此处。
     @State private var pendingDisplayParagraph: Int? = nil
+    /// 普通朗读分块缓存：14 万块的大书，TextChunker().chunk 极慢且每次跳章都要用，
+    /// 只在 loadText 时构建一次，全程复用（内存换 CPU）。
+    @State private var plainChunksCache: [String] = []
+    /// 段落索引 → 该段落首个朗读分块索引（单调递增），用于 O(log n) 查找章节起点。
+    @State private var paragraphToChunk: [Int] = []
     @StateObject private var scrollTracker = ScrollPositionTracker()  // 滚动位置候选（避免逐段 setState）
     @State private var scrollSettleTask: Task<Void, Never>?           // 滚动停止后统一提交位置
 
@@ -98,7 +103,7 @@ struct ReadingView: View {
         if p.analyzed, let a = analysis, !a.segments.isEmpty {
             segTexts = a.segments.map { $0.text }
         } else {
-            segTexts = TextChunker().chunk(text)
+            segTexts = plainChunksCache   // 用缓存，避免 14 万块重复分块
         }
         guard segTexts.indices.contains(p.segmentIndex) else { return nil }
         return ChapterLocator.describe(segmentText: segTexts[p.segmentIndex], fullText: text)
@@ -403,6 +408,11 @@ struct ReadingView: View {
         paragraphs = t.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        // 一次性构建普通朗读分块与其"段落→块索引"映射：14 万块大书若每次跳章都重新
+        // TextChunker().chunk + 双重全文扫描（O(块数×段落数)），会卡十几分钟。
+        let chunks = TextChunker().chunk(t)
+        plainChunksCache = chunks
+        paragraphToChunk = Self.buildParagraphToChunkMap(chunks: chunks, paragraphs: paragraphs)
         // 恢复该文档此前保存的解析结果与小圆灯颜色（重进/重启不丢失）
         if let cached = store.loadAnalysis(for: item.id) {
             analysis = cached.result
@@ -433,6 +443,43 @@ struct ReadingView: View {
         }
         // 若朗读仍在进行（如从后台/锁屏返回），立即把高亮同步到当前位置
         syncHighlightNow()
+    }
+
+    /// 一次性构建「段落索引 → 该段首个朗读分块索引」映射（O(块数 + 段落数)）。
+    /// TextChunker 逐段切块、绝不跨段合并，故块顺序与段落顺序一致；用单调指针把每个块
+    /// 归入其所属段落（取块文本前缀在段落中查找），得到每个段落的起始块。
+    /// 结果使跳章定位从 O(块数×段落数) 降为 O(1) 查表。
+    static func buildParagraphToChunkMap(chunks: [String], paragraphs: [String]) -> [Int] {
+        var map = [Int](repeating: -1, count: paragraphs.count)
+        var paraCursor = 0                    // 单调递增：块按段落顺序排列
+        for (i, raw) in chunks.enumerated() {
+            let c = raw.hasSuffix(TextChunker.paragraphBreakMarker)
+                ? String(raw.dropLast()) : raw
+            let key = String(c.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
+            if key.isEmpty { continue }
+            // 从当前段落指针向后找（单调，不回头），最多探测后续若干段，避免退化
+            var found = -1
+            var probe = paraCursor
+            let upper = min(paragraphs.count, probe + 32)
+            while probe < upper {
+                if paragraphs[probe].contains(key) { found = probe; break }
+                probe += 1
+            }
+            if found < 0 {
+                // 前缀匹配失败：用当前段落归属，避免扫描全文
+                found = min(paraCursor, paragraphs.count - 1)
+            } else {
+                paraCursor = found
+            }
+            if found >= 0, map[found] < 0 { map[found] = i }
+        }
+        // 填补空洞：某段未匹配到块时，取其下一段的起始块（保证章节起点不倒退）
+        var next = chunks.count
+        for i in stride(from: map.count - 1, through: 0, by: -1) {
+            if map[i] < 0 { map[i] = min(next, chunks.count - 1) }
+            else { next = map[i] }
+        }
+        return map
     }
 
     /// 章节检测：短段落且以「第X章/回/卷/节」开头
@@ -600,28 +647,36 @@ struct ReadingView: View {
     /// 找到「从目标段落开始朗读」的朗读分段索引：按顺序把分段映射到段落，第一个落在目标段落之后的分段即为起点。
     private func nearestSegmentIndex(forParagraph target: Int) -> Int? {
         guard !text.isEmpty else { return nil }
-        let chunks: [String]
+        // 分声模式：段数远少于普通分块，用缓存表 + 单调前缀匹配（避免每次重建）
         if player.useAnalyzedPlayback, let a = analysis, !a.segments.isEmpty {
-            chunks = a.segments.map { $0.text }
-        } else {
-            chunks = TextChunker().chunk(text)
+            return nearestIndexByPrefix(in: a.segments.map { $0.text }, target: target)
         }
+        // 普通模式：直接查 loadText 时构建的映射表，O(1)，杜绝每次跳章对 14 万块全文扫描
+        guard paragraphToChunk.indices.contains(target) else {
+            return plainChunksCache.isEmpty ? nil : plainChunksCache.count - 1
+        }
+        return paragraphToChunk[target]
+    }
+
+    /// 分声模式的段索引定位（段数少）：单调指针 + 前缀匹配，避免全文重复扫描。
+    private func nearestIndexByPrefix(in chunks: [String], target: Int) -> Int? {
         guard !chunks.isEmpty else { return nil }
-        var searchStart = 0
+        var paraCursor = 0
         var lastValid = 0
-        for (i, c) in chunks.enumerated() {
-            let key = String(c.trimmingCharacters(in: .whitespacesAndNewlines).prefix(12))
-            guard !key.isEmpty else { continue }
-            var found: Int? = nil
-            if searchStart < paragraphs.count,
-               let j = paragraphs[searchStart...].firstIndex(where: { $0.contains(key) }) {
-                found = j
-                searchStart = j
-            } else if let j = paragraphs.firstIndex(where: { $0.contains(key) }) {
-                found = j
+        for (i, raw) in chunks.enumerated() {
+            let c = raw.hasSuffix(TextChunker.paragraphBreakMarker) ? String(raw.dropLast()) : raw
+            let key = String(c.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
+            if key.isEmpty { continue }
+            var found = -1
+            var probe = paraCursor
+            let upper = min(paragraphs.count, probe + 32)
+            while probe < upper {
+                if paragraphs[probe].contains(key) { found = probe; break }
+                probe += 1
             }
-            if let f = found {
-                if f >= target { return i }
+            if found >= 0 {
+                paraCursor = found
+                if found >= target { return i }
                 lastValid = i
             }
         }
@@ -635,7 +690,7 @@ struct ReadingView: View {
         if analyzed, let a = analysis, !a.segments.isEmpty {
             texts = a.segments.map { $0.text }
         } else {
-            texts = TextChunker().chunk(text)
+            texts = plainChunksCache   // 用缓存，避免 14 万块重复分块
         }
         guard texts.indices.contains(idx) else { return nil }
         let key = String(texts[idx].trimmingCharacters(in: .whitespacesAndNewlines).prefix(12))
@@ -950,14 +1005,15 @@ struct ReadingView: View {
             return true
         }()
         // 只在普通模式下才做全量分块，分声模式直接用已缓存的解析结果，避免大文件每次起播都重切一遍
-        var chunks: [String] = canAnalyze ? [] : TextChunker().chunk(text)
+        // 用 loadText 时构建的分块缓存，避免每次起播对 14 万块大书重复分块
+        var chunks: [String] = canAnalyze ? [] : plainChunksCache
         var total = canAnalyze ? (analysis?.segments.count ?? 0) : chunks.count
         // 分声模式开着但解析缓存还没有 → 自动降级为普通朗读，不能再静默 return（否则点播放无反应）
         if total == 0 && wantAnalyzed {
             player.useAnalyzedPlayback = false
             pendingStartAnalyzed = false
             canAnalyze = false
-            chunks = TextChunker().chunk(text)
+            chunks = plainChunksCache
             total = chunks.count
         }
         guard total > 0 else {
