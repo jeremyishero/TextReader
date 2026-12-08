@@ -80,6 +80,24 @@ jobs:
           done
           ls *.swift
 
+      - name: Configure ALT build identity (optional)
+        run: |
+          # commit message 含 [ALT_BUILD] 时，构建「备用版」：不同 Bundle ID + 不同显示名，
+          # 使主版本与备用版可同时安装在同一台 iPhone（Bundle ID 相同会互相覆盖）。
+          # 主版本推送不含标记，此步骤跳过，配置保持原样——不影响主版本。
+          if git log -1 --pretty=%B | grep -q '\[ALT_BUILD\]'; then
+            echo "ALT build detected: switching Bundle ID and display name"
+            sed -i '' 's/bundleIdPrefix: com.example.textreader$/bundleIdPrefix: com.example.textreader.alt/' project.yml
+            sed -i '' 's/<string>听书朗读<\/string>/<string>听书朗读·备用版<\/string>/' Info.plist
+            # 备用版图标（橙色 + 白「备」字），复制覆盖主图标，桌面一眼区分
+            cp Assets.xcassets/AppIcon.appiconset/AppIconAlt.png Assets.xcassets/AppIcon.appiconset/AppIcon.png
+            grep -n 'bundleIdPrefix' project.yml
+            grep -n -A1 'CFBundleDisplayName' Info.plist
+            ls -l Assets.xcassets/AppIcon.appiconset/
+          else
+            echo "Standard build (no ALT marker)"
+          fi
+
       - name: Generate Xcode project
         run: xcodegen generate
 
