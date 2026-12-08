@@ -207,34 +207,7 @@ struct ReadingView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else if readingMode && pagedMode {
-                // 阅读模式 · 分页：以屏幕大小为页，左右滑动翻页
-                TabView(selection: $currentPage) {
-                    ForEach(pageGroups.indices, id: \.self) { pageIdx in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(pageGroups[pageIdx], id: \.self) { idx in
-                                    ParagraphRow(text: paragraphs[idx],
-                                                 isHighlighted: false,
-                                                 index: idx,
-                                                 textColor: readingTextColor,
-                                                 onPlayFromHere: nil)
-                                }
-                            }
-                            .padding()
-                        }
-                        .tag(pageIdx)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .onChange(of: currentPage) { _ in
-                    if let last = pageGroups[currentPage]?.last {
-                        lastVisibleParagraph = last
-                        highlightIndex = last
-                        let seg = nearestSegmentIndex(forParagraph: last) ?? 0
-                        store.updateReadingPosition(documentId: item.id, paragraphIndex: last,
-                                                    segmentIndex: seg, analyzed: false)
-                    }
-                }
+                pagedContentView()
             } else {
                 // 分段懒加载渲染：整本小说也不会卡死；朗读时同步高亮并自动滚动到当前段
                 ScrollViewReader { proxy in
@@ -455,6 +428,48 @@ struct ReadingView: View {
     }
 
     // MARK: 工具栏与反馈浮层
+
+    /// 阅读模式分页视图（独立方法，避免 body 表达式过大导致类型检查超时）
+    @ViewBuilder
+    private func pagedContentView() -> some View {
+        TabView(selection: $currentPage) {
+            ForEach(pageGroups.indices, id: \.self) { pageIdx in
+                pagedPageView(pageIdx: pageIdx)
+                    .tag(pageIdx)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .onChange(of: currentPage) { newPage in
+            recordPagePosition(newPage)
+        }
+    }
+
+    /// 单页内容
+    @ViewBuilder
+    private func pagedPageView(pageIdx: Int) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(pageGroups[pageIdx], id: \.self) { idx in
+                    ParagraphRow(text: paragraphs[idx],
+                                 isHighlighted: false,
+                                 index: idx,
+                                 textColor: readingTextColor,
+                                 onPlayFromHere: nil)
+                }
+            }
+            .padding()
+        }
+    }
+
+    /// 翻页后记录该页末段为阅读位置
+    private func recordPagePosition(_ page: Int) {
+        guard let last = pageGroups[page]?.last else { return }
+        lastVisibleParagraph = last
+        highlightIndex = last
+        let seg = nearestSegmentIndex(forParagraph: last) ?? 0
+        store.updateReadingPosition(documentId: item.id, paragraphIndex: last,
+                                    segmentIndex: seg, analyzed: false)
+    }
 
     /// 顶部/底部信息是否可见：听书模式沿用 10 秒空闲逻辑，阅读模式用长按唤出逻辑
     private var chromeVisible: Bool {
