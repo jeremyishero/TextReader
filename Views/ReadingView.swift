@@ -48,6 +48,18 @@ struct ReadingView: View {
     @StateObject private var scrollTracker = ScrollPositionTracker()  // 滚动位置候选（避免逐段 setState）
     @State private var scrollSettleTask: Task<Void, Never>?           // 滚动停止后统一提交位置
 
+    // MARK: 阅读模式 / 听书模式
+    /// false=听书模式（保持原有播放体验），true=阅读模式（纯阅读、无播放按钮）
+    @AppStorage("readingMode") private var readingMode = false
+    /// false=连续滚动（不分页），true=按屏分页、左右滑动翻页
+    @AppStorage("pagedMode") private var pagedMode = false
+    /// 阅读模式下是否显示顶部信息/工具栏（进入或长按唤出后临时显示）
+    @State private var showChrome = true
+    @State private var chromeTask: Task<Void, Never>?      // 信息栏自动隐藏计时
+    /// 分页模式下每页包含的段落索引（按屏幕可容纳字数预分组）
+    @State private var pageGroups: [[Int]] = []
+    @State private var currentPage = 0
+
     /// item 是进入页面时的值快照；进度写入 store 后不会回写到 item，
     /// 因此统一从 store 取最新进度，保证续读用的是刚保存的值。
     private var currentProgress: ReadingProgress? {
@@ -83,6 +95,73 @@ struct ReadingView: View {
         player.barsHidden = false
     }
 
+    // MARK: 阅读模式（纯阅读 / 分页）
+
+    /// 阅读模式切换：进入时停止朗读、隐藏底部播放条并显示信息栏；回到听书模式恢复播放条。
+    private func setReadingMode(_ on: Bool) {
+        readingMode = on
+        if on {
+            if player.isPlaying { player.stop() }
+            player.barsHidden = true
+            showChrome = true
+            revealChrome(for: 5)   // 进入阅读模式：信息显示 5 秒后收起
+            buildPageGroups()
+        } else {
+            player.barsHidden = false
+            showChrome = true
+            chromeTask?.cancel()
+        }
+    }
+
+    /// 显示信息栏并在指定秒数后自动隐藏（阅读模式）。
+    private func revealChrome(for seconds: Double) {
+        showChrome = true
+        chromeTask?.cancel()
+        chromeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            showChrome = false
+        }
+    }
+
+    /// 按屏幕容量把段落预分组为「页」：以每页约可容纳的字符数估算，避免逐段测量开销。
+    private func buildPageGroups() {
+        guard pagedMode, !paragraphs.isEmpty else { pageGroups = []; return }
+        // 一屏约容纳的字符数（中文，随字号/屏高略有出入，作为分页粒度）
+        let charsPerPage = 900
+        var groups: [[Int]] = []
+        var current: [Int] = []
+        var acc = 0
+        for (i, p) in paragraphs.enumerated() {
+            current.append(i)
+            acc += p.count
+            if acc >= charsPerPage {
+                groups.append(current)
+                current = []
+                acc = 0
+            }
+        }
+        if !current.isEmpty { groups.append(current) }
+        pageGroups = groups
+        // 让当前阅读段落落在对应页
+        if let para = lastVisibleParagraph ?? highlightIndex {
+            currentPage = groups.firstIndex { $0.contains(para) } ?? 0
+        }
+    }
+
+    /// 分页翻页：更新当前页并记录该页末段为阅读位置
+    private func turnPage(to newPage: Int) {
+        guard pageGroups.indices.contains(newPage) else { return }
+        currentPage = newPage
+        if let last = pageGroups[newPage].last {
+            lastVisibleParagraph = last
+            highlightIndex = last
+            let seg = nearestSegmentIndex(forParagraph: last) ?? 0
+            store.updateReadingPosition(documentId: item.id, paragraphIndex: last,
+                                        segmentIndex: seg, analyzed: false)
+        }
+    }
+
     /// 滚动停止 0.4 秒后一次性提交阅读位置，避免逐段 onAppear 频繁 setState 导致卡顿。
     private func scheduleScrollSettle() {
         scrollSettleTask?.cancel()
@@ -111,8 +190,8 @@ struct ReadingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 顶部进度 + 继续朗读按钮：与工具栏一起隐藏/显现
-            if showBars, let p = entryProgress {
+            // 顶部进度 + 继续朗读按钮：与工具栏一起隐藏/显现（阅读模式下不显示）
+            if chromeVisible && !readingMode, let p = entryProgress {
                 BannerView(text: "上次读到第 \(p.segmentIndex + 1) 段" + (entryChapterText.map { " · \($0)" } ?? "")) {
                     pendingStart = p.segmentIndex
                     pendingStartAnalyzed = p.analyzed   // 按保存时的分声模式还原分段体系
@@ -126,6 +205,35 @@ struct ReadingView: View {
                         .padding()
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if readingMode && pagedMode {
+                // 阅读模式 · 分页：以屏幕大小为页，左右滑动翻页
+                TabView(selection: $currentPage) {
+                    ForEach(pageGroups.indices, id: \.self) { pageIdx in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(pageGroups[pageIdx], id: \.self) { idx in
+                                    ParagraphRow(text: paragraphs[idx],
+                                                 isHighlighted: false,
+                                                 index: idx,
+                                                 textColor: readingTextColor,
+                                                 onPlayFromHere: nil)
+                                }
+                            }
+                            .padding()
+                        }
+                        .tag(pageIdx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .onChange(of: currentPage) { _ in
+                    if let last = pageGroups[currentPage]?.last {
+                        lastVisibleParagraph = last
+                        highlightIndex = last
+                        let seg = nearestSegmentIndex(forParagraph: last) ?? 0
+                        store.updateReadingPosition(documentId: item.id, paragraphIndex: last,
+                                                    segmentIndex: seg, analyzed: false)
+                    }
                 }
             } else {
                 // 分段懒加载渲染：整本小说也不会卡死；朗读时同步高亮并自动滚动到当前段
@@ -182,9 +290,18 @@ struct ReadingView: View {
         .background(readingBackground.ignoresSafeArea())
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { if showBars { readerToolbar } }
-        // 任意触摸/点击都重置空闲计时，并立即显示工具栏
-        .simultaneousGesture(TapGesture().onEnded { wakeBars() })
+        .toolbar { if chromeVisible { readerToolbar } }
+        // 听书模式：任意点击重置空闲计时显示工具栏；阅读模式：点击不唤出（仅长按3秒唤出）
+        .simultaneousGesture(TapGesture().onEnded {
+            if !readingMode { wakeBars() }
+        })
+        // 阅读模式：长按 3 秒（按住不滑动）唤出信息栏，显示 3 秒后自动收起
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 3)
+                .onEnded { _ in
+                    if readingMode { revealChrome(for: 3) }
+                }
+        )
         .overlay { feedbackOverlay }
         .alert(
             "解析失败",
@@ -275,7 +392,15 @@ struct ReadingView: View {
         .task { loadText() }
         .onAppear {
             configurePlayer()
-            wakeBars()   // 进入阅读页开始 10 秒空闲计时
+            if readingMode {
+                // 阅读模式：隐藏播放条、信息显示 5 秒后收起、构建分页
+                player.barsHidden = true
+                showChrome = true
+                revealChrome(for: 5)
+                buildPageGroups()
+            } else {
+                wakeBars()   // 听书模式：进入阅读页开始 10 秒空闲计时
+            }
             // 仅记录「当前显示的是哪本书的阅读页」，不再在这里改写 activeTitle——
             // 否则只是「看一眼」另一本在播的书，底部的播放条标题就会被改成这本书，
             // 造成「好像在读这本书」的错觉。activeTitle 只在真正起播本书时才设置。
@@ -316,6 +441,8 @@ struct ReadingView: View {
         .onDisappear {
             saveProgressNow()
             stopIdleTimer()   // 离开阅读页恢复工具栏（避免主界面播放条被隐藏）
+            chromeTask?.cancel()
+            chromeTask = nil
             scrollSettleTask?.cancel()
             scrollSettleTask = nil
             player.onIndexChange = nil
@@ -329,8 +456,31 @@ struct ReadingView: View {
 
     // MARK: 工具栏与反馈浮层
 
+    /// 顶部/底部信息是否可见：听书模式沿用 10 秒空闲逻辑，阅读模式用长按唤出逻辑
+    private var chromeVisible: Bool {
+        readingMode ? showChrome : showBars
+    }
+
+    /// 阅读 / 听书模式二选一开关
+    private var modeSwitch: some View {
+        Picker("模式", selection: Binding(
+            get: { readingMode },
+            set: { setReadingMode($0) }
+        )) {
+            Text("阅读模式").tag(false)
+            Text("听书模式").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 190)
+        .accessibilityLabel("模式切换")
+    }
+
     @ToolbarContentBuilder
     private var readerToolbar: some ToolbarContent {
+        // 模式二选一开关（居中 principal）
+        ToolbarItem(placement: .principal) {
+            modeSwitch
+        }
         // 章节目录：不依赖是否正在播放——纯阅读时也能打开选章
         ToolbarItem(placement: .navigationBarLeading) {
             Button { showTOC = true } label: {
@@ -354,34 +504,56 @@ struct ReadingView: View {
                 .accessibilityLabel("下一章")
             }
         }
-        // 从当前阅读位置起播：看了一会儿再听时，不必从头/断点开始
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Button {
-                playFromCurrentPage()
-            } label: {
-                Label("从当前页听", systemImage: "playpause.circle")
+        // 阅读模式：翻页模式设置（连续滚动 / 按屏分页）
+        if readingMode {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        pagedMode = false
+                        pageGroups = []
+                    } label: {
+                        Label("不分页（上下滑动）", systemImage: pagedMode ? "" : "checkmark")
+                    }
+                    Button {
+                        pagedMode = true
+                        buildPageGroups()
+                    } label: {
+                        Label("分页（左右翻页）", systemImage: pagedMode ? "checkmark" : "")
+                    }
+                } label: {
+                    Image(systemName: "book.pages")
+                }
+                .accessibilityLabel("翻页模式设置")
             }
-            .disabled(text.isEmpty)
-            .accessibilityLabel("从当前页听")
-        }
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Button("整体解析") { showModeDialog = true }
-                .disabled(isAnalyzing || text.isEmpty)
-        }
-        // 解析状态指示灯：灰=未解析，蓝=本地解析，绿=云端解析；点击显示状态文字
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Button {
-                statusMessage = statusText
-            } label: {
-                Circle()
-                    .fill(lampColor)
-                    .frame(width: 9, height: 9)
+        } else {
+            // 听书模式：播放与解析相关按钮（保持原样）
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    playFromCurrentPage()
+                } label: {
+                    Label("从当前页听", systemImage: "playpause.circle")
+                }
+                .disabled(text.isEmpty)
+                .accessibilityLabel("从当前页听")
             }
-            .accessibilityLabel("解析状态指示灯")
-        }
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Button("解析结果") { showAnalysis = true }
-                .disabled(analysis == nil)
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("整体解析") { showModeDialog = true }
+                    .disabled(isAnalyzing || text.isEmpty)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    statusMessage = statusText
+                } label: {
+                    Circle()
+                        .fill(lampColor)
+                        .frame(width: 9, height: 9)
+                }
+                .accessibilityLabel("解析状态指示灯")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("解析结果") { showAnalysis = true }
+                    .disabled(analysis == nil)
+            }
         }
     }
 
@@ -413,6 +585,8 @@ struct ReadingView: View {
         let chunks = TextChunker().chunk(t)
         plainChunksCache = chunks
         paragraphToChunk = Self.buildParagraphToChunkMap(chunks: chunks, paragraphs: paragraphs)
+        // 阅读模式且分页：段落就绪后构建页分组
+        if readingMode && pagedMode { buildPageGroups() }
         // 恢复该文档此前保存的解析结果与小圆灯颜色（重进/重启不丢失）
         if let cached = store.loadAnalysis(for: item.id) {
             analysis = cached.result
@@ -573,6 +747,8 @@ struct ReadingView: View {
                         }
                         Spacer()
                         // 从本章开始朗读：把章节段落映射为朗读分段起点，并立即开始播放
+                        // 阅读模式下不显示播放按钮（纯阅读，只有章节跳转）
+                        if !readingMode {
                         Button {
                             showTOC = false
                             // 右侧 ▶︎：播放与显示同时跳转到本章
@@ -598,6 +774,7 @@ struct ReadingView: View {
                                 .foregroundColor(.accentColor)
                         }
                         .buttonStyle(.borderless)
+                        }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -993,29 +1170,13 @@ struct ReadingView: View {
         player.manualSystemVoiceIds = []
 
         let saved = currentProgress
-        // 模式优先级：Banner 显式指定的保存模式 > 无起点时按进度里的模式 > 目录 ▶︎ 等显式起点按当前开关
-        if let explicitMode = pendingStartAnalyzed {
-            player.useAnalyzedPlayback = explicitMode
-        } else if index == nil, let s = saved {
-            player.useAnalyzedPlayback = s.analyzed
-        }
-        let wantAnalyzed = player.useAnalyzedPlayback
-        var canAnalyze: Bool = {
-            guard wantAnalyzed, let a = analysis, !a.segments.isEmpty else { return false }
-            return true
-        }()
-        // 只在普通模式下才做全量分块，分声模式直接用已缓存的解析结果，避免大文件每次起播都重切一遍
+        // 角色分读已移除：所有朗读统一走普通分块（playPlain），不再按分声段体系起播。
+        player.useAnalyzedPlayback = false
+        pendingStartAnalyzed = nil
+        let canAnalyze = false
         // 用 loadText 时构建的分块缓存，避免每次起播对 14 万块大书重复分块
-        var chunks: [String] = canAnalyze ? [] : plainChunksCache
-        var total = canAnalyze ? (analysis?.segments.count ?? 0) : chunks.count
-        // 分声模式开着但解析缓存还没有 → 自动降级为普通朗读，不能再静默 return（否则点播放无反应）
-        if total == 0 && wantAnalyzed {
-            player.useAnalyzedPlayback = false
-            pendingStartAnalyzed = false
-            canAnalyze = false
-            chunks = plainChunksCache
-            total = chunks.count
-        }
+        let chunks: [String] = plainChunksCache
+        let total = chunks.count
         guard total > 0 else {
             showToast("无法开始朗读：没有可用内容")
             return

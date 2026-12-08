@@ -94,19 +94,6 @@ struct PlayerBar: View {
 
             Spacer()
 
-            Toggle("分声", isOn: Binding(
-                get: { player.useAnalyzedPlayback },
-                set: { newValue in
-                    player.useAnalyzedPlayback = newValue
-                    settings.useAnalyzedPlayback = newValue   // 记住用户手动选择，下次进入 APP 沿用
-                    // 关闭分声时立即释放角色分读状态（声音分配/性别/手工映射），
-                    // 后续朗读走纯旁白，不再做角色解析与分配，省 CPU/内存。
-                    if !newValue { player.clearRolePlaybackState() }
-                }))
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .disabled(player.activeTitle == nil)
-
             Button(action: { player.openTOCHandler?() }) {
                 Image(systemName: "list.bullet")
             }

@@ -18,6 +18,12 @@ struct SettingsView: View {
         installedPacksSnapshot = offlineMgr.installedPacks()
     }
 
+    private static var appVersion: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+
     // speechVoices() 全量枚举较慢，必须静态缓存一次（与 AnalysisView/TTSPlayer 一致）。
     // 此前每次 body 求值都枚举，是设置页卡顿的原因之一。
     private static let allVoices = AVSpeechSynthesisVoice.speechVoices()
@@ -77,6 +83,16 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("版本") {
+                    HStack {
+                        Text("当前版本")
+                        Spacer()
+                        Text(Self.appVersion).foregroundColor(.secondary)
+                    }
+                    Text("回退版本需在电脑端用侧载工具（如 Sideloadly / 爱思助手）重新安装对应的 IPA。iOS 系统不允许 App 自行安装其它应用，因此无法在 App 内直接切换版本。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 Section("崩溃日志（供排查闪退）") {
                     if let report = CrashReporter.lastReport() {
                         ScrollView {
