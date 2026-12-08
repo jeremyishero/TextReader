@@ -463,7 +463,7 @@ struct ReadingView: View {
 
     /// 翻页后记录该页末段为阅读位置
     private func recordPagePosition(_ page: Int) {
-        guard let last = pageGroups[page]?.last else { return }
+        guard pageGroups.indices.contains(page), let last = pageGroups[page].last else { return }
         lastVisibleParagraph = last
         highlightIndex = last
         let seg = nearestSegmentIndex(forParagraph: last) ?? 0
