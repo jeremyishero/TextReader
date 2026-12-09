@@ -190,6 +190,12 @@ struct ReadingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 阅读模式 / 听书模式二选一开关：始终显示（否则信息栏收起后无法切回模式）。
+            // 放在正文顶部，不用 navigationBar principal，避免 inline 标题 + leading 双按钮挤掉不渲染。
+            modeSwitch
+                .padding(.horizontal)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
             // 顶部进度 + 继续朗读按钮：与工具栏一起隐藏/显现（阅读模式下不显示）
             if chromeVisible && !readingMode, let p = entryProgress {
                 BannerView(text: "上次读到第 \(p.segmentIndex + 1) 段" + (entryChapterText.map { " · \($0)" } ?? "")) {
@@ -486,16 +492,11 @@ struct ReadingView: View {
             Text("听书模式").tag(true)
         }
         .pickerStyle(.segmented)
-        .frame(width: 190)
         .accessibilityLabel("模式切换")
     }
 
     @ToolbarContentBuilder
     private var readerToolbar: some ToolbarContent {
-        // 模式二选一开关（居中 principal）
-        ToolbarItem(placement: .principal) {
-            modeSwitch
-        }
         // 章节目录：不依赖是否正在播放——纯阅读时也能打开选章
         ToolbarItem(placement: .navigationBarLeading) {
             Button { showTOC = true } label: {
