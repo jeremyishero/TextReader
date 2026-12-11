@@ -47,6 +47,9 @@ struct ReadingView: View {
     @State private var paragraphToChunk: [Int] = []
     @StateObject private var scrollTracker = ScrollPositionTracker()  // 滚动位置候选（避免逐段 setState）
     @State private var scrollSettleTask: Task<Void, Never>?           // 滚动停止后统一提交位置
+    /// 打开小说的加载态：进入即显示"正在打开…"，重活在后台算，避免点击后毫无反应。
+    @State private var isOpening = true
+    @State private var openTask: Task<Void, Never>?                    // 后台加载任务（离页取消）
 
     // MARK: 阅读模式 / 听书模式
     /// false=听书模式（保持原有播放体验），true=阅读模式（纯阅读、无播放按钮）
@@ -205,7 +208,16 @@ struct ReadingView: View {
                     player.requestStartPlayback(from: p.segmentIndex)
                 }
             }
-            if paragraphs.isEmpty {
+            if isOpening {
+                // 打开即显示反馈：后台加载期间不让用户面对空白/旧界面
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在打开…")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if paragraphs.isEmpty {
                 ScrollView {
                     Text("（未能提取到文本，可能是扫描版 PDF 或空文件）")
                         .padding()
@@ -422,6 +434,8 @@ struct ReadingView: View {
             stopIdleTimer()   // 离开阅读页恢复工具栏（避免主界面播放条被隐藏）
             chromeTask?.cancel()
             chromeTask = nil
+            openTask?.cancel()   // 离页取消后台加载，避免写回已销毁页面
+            openTask = nil
             scrollSettleTask?.cancel()
             scrollSettleTask = nil
             player.onIndexChange = nil
@@ -590,49 +604,61 @@ struct ReadingView: View {
     // MARK: 数据加载
 
     private func loadText() {
-        guard let t = store.text(for: item) else { return }
-        text = t
-        // 按自然段拆分：大文件懒加载渲染不卡顿，且可逐段高亮
-        paragraphs = t.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        // 一次性构建普通朗读分块与其"段落→块索引"映射：14 万块大书若每次跳章都重新
-        // TextChunker().chunk + 双重全文扫描（O(块数×段落数)），会卡十几分钟。
-        let chunks = TextChunker().chunk(t)
-        plainChunksCache = chunks
-        paragraphToChunk = Self.buildParagraphToChunkMap(chunks: chunks, paragraphs: paragraphs)
-        // 阅读模式且分页：段落就绪后构建页分组
-        if readingMode && pagedMode { buildPageGroups() }
-        // 恢复该文档此前保存的解析结果与小圆灯颜色（重进/重启不丢失）
-        if let cached = store.loadAnalysis(for: item.id) {
-            analysis = cached.result
-            analysisSource = cached.source
-            // 不再强制打开分声：分声开关尊重用户上次手动选择（由 TTSPlayer 从偏好初始化）。
-            // 解析结果仅作为可用能力缓存，是否启用由开关/进度模式决定。
+        guard let t = store.text(for: item) else {
+            isOpening = false
+            return
         }
-        // 恢复每文档的声音配置与黑白名单
-        voiceOverrides = store.loadVoiceConfig(for: item.id)
-        let lists = store.loadNameLists(for: item.id)
-        docBlacklist = lists.black
-        docWhitelist = lists.white
-        // 恢复自定义朗读规则并注入播放器
-        docRules = store.loadRules(for: item.id)
-        player.customRules = docRules
-        // 章节目录：形如「第X章/回/卷/节 …」的短段落
-        chapterList = Self.detectChapters(in: paragraphs)
-        // 重进时准备滚回上次阅读的段落（优先阅读段落索引；旧档无该字段时退回朗读段映射）
-        let progressSnapshot = currentProgress
-        entryProgress = progressSnapshot
-        if let p = progressSnapshot {
-            if let para = p.paragraphIndex, paragraphs.indices.contains(para) {
-                restoreParagraph = para
-            } else if let para = paragraphForSegmentIndex(p.segmentIndex, analyzed: p.analyzed),
-                      paragraphs.indices.contains(para) {
-                restoreParagraph = para
+        // 重活（14 万块分块 + 段落映射 + 章节检测）放后台线程计算，主线程在此期间
+        // 已经渲染出"正在打开…"反馈，不会点击后毫无反应。
+        openTask?.cancel()
+        let docId = item.id
+        let mode = readingMode
+        let paged = pagedMode
+        openTask = Task.detached(priority: .userInitiated) {
+            // 1) 纯计算：拆段 / 分块 / 段落→块映射 / 章节目录（不捕获 self，仅捕获 Sendable 值）
+            let paras = t.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let chunks = TextChunker().chunk(t)
+            let mapping = ReadingView.buildParagraphToChunkMap(chunks: chunks, paragraphs: paras)
+            let chapters = ReadingView.detectChapters(in: paras)
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.text = t
+                self.paragraphs = paras
+                self.plainChunksCache = chunks
+                self.paragraphToChunk = mapping
+                self.chapterList = chapters
+                // 2) 轻量磁盘读取 + 主线程状态装配（store/player 都是 MainActor）
+                if let cached = self.store.loadAnalysis(for: docId) {
+                    self.analysis = cached.result
+                    self.analysisSource = cached.source
+                }
+                self.voiceOverrides = self.store.loadVoiceConfig(for: docId)
+                let lists = self.store.loadNameLists(for: docId)
+                self.docBlacklist = lists.black
+                self.docWhitelist = lists.white
+                self.docRules = self.store.loadRules(for: docId)
+                self.player.customRules = self.docRules
+                // 阅读模式且分页：段落就绪后构建页分组
+                if mode && paged { self.buildPageGroups() }
+                // 重进时滚回上次阅读段落
+                let progressSnapshot = self.currentProgress
+                self.entryProgress = progressSnapshot
+                if let p = progressSnapshot {
+                    if let para = p.paragraphIndex, paras.indices.contains(para) {
+                        self.restoreParagraph = para
+                    } else if let para = self.paragraphForSegmentIndex(p.segmentIndex, analyzed: p.analyzed),
+                              paras.indices.contains(para) {
+                        self.restoreParagraph = para
+                    }
+                }
+                self.syncHighlightNow()
+                self.isOpening = false
             }
         }
-        // 若朗读仍在进行（如从后台/锁屏返回），立即把高亮同步到当前位置
-        syncHighlightNow()
     }
 
     /// 一次性构建「段落索引 → 该段首个朗读分块索引」映射（O(块数 + 段落数)）。
@@ -1164,10 +1190,14 @@ struct ReadingView: View {
     /// 组装声音并从指定段索引开始朗读（全局播放条的「播放/继续」、锁屏控件、目录 ▶︎ 从本章朗读 共用）。
     /// 关键：断点续读必须按「保存时的分声模式」还原分段体系，否则普通分块索引会被套到分声段上（或反之），位置错乱。
     private func startPlayback(from index: Int? = nil) {
-        // 进入 App 立刻点播放时 text 可能还没加载完（.task loadText 尚未执行），
-        // 原来直接走到 guard total>0 静默 return →「点播放半天没反应」。这里先同步补加载。
+        // 进入 App 立刻点播放时文本可能还在后台加载中（.task loadText）。
+        // 若正在打开则不要重复启动加载任务，直接提示稍候，避免打断后台分块计算。
         if text.isEmpty {
-            loadText()
+            if isOpening {
+                showToast("正在打开小说，请稍候再点播放")
+                return
+            }
+            loadText()   // 非加载中却为空：兜底补一次
         }
         guard !text.isEmpty else {
             showToast("正在载入小说，请稍候再点播放")

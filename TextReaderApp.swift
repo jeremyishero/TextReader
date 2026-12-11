@@ -107,12 +107,15 @@ enum CrashReporter {
     }
 
     /// 信号处理器：仅用异步信号安全调用写栈，绝不调用 Foundation。
+    /// 注意：不能在信号处理器里调用 Date()/字符串插值/malloc——它们非异步信号安全，
+    /// 会在真实崩溃时二次崩溃，导致日志根本写不出（表现为"闪退但没有任何日志"）。
     private static func writeSignal(_ signum: Int32, _ name: String) {
         var addrs = [UnsafeMutableRawPointer?](repeating: nil, count: 64)
         let n = backtrace(&addrs, Int32(addrs.count))
         let syms = backtrace_symbols(&addrs, n)
-        var header = "\n========== SIGNAL \(name) (\(signum)) ==========\n\(Date())\n"
-        header += "Backtrace:\n"
+        // 纯静态 header，不含日期与数值插值（signum/name 丢弃，改由 handler 安全上下文的
+        // NSException 路径或直接看栈帧识别；保证信号上下文中零 Foundation 分配）。
+        let header = "\n========== SIGNAL (see backtrace) ==========\nBacktrace:\n"
         _ = header.utf8CString.withUnsafeBytes { raw in
             if let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) {
                 writeRaw(base, count: header.utf8CString.count - 1)
