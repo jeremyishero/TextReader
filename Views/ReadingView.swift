@@ -624,8 +624,8 @@ struct ReadingView: View {
             let chapters = ReadingView.detectChapters(in: paras)
             guard !Task.isCancelled else { return }
 
-            await MainActor.run { [weak self] in
-                guard let self, !Task.isCancelled else { return }
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
                 self.text = t
                 self.paragraphs = paras
                 self.plainChunksCache = chunks
