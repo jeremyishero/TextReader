@@ -118,7 +118,7 @@ struct PlayerBar: View {
             Button { adjustRate(-0.25) } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
                 .help("语速 -0.25")
-            Button { player.rate = 1.0 } label: {
+            Button { setRate(1.0) } label: {
                 Text(String(format: "%.2f×", player.rate))
                     .frame(minWidth: 52, alignment: .center)
             }
@@ -134,7 +134,14 @@ struct PlayerBar: View {
     private func adjustRate(_ delta: Float) {
         // 以 0.25 为一档，吸附到档位上，避免浮点累积出 1.06 之类的值
         let stepped = ((player.rate + delta) / 0.25).rounded() * 0.25
-        player.rate = min(max(stepped, 0.5), 3.0)
+        setRate(min(max(stepped, 0.5), 3.0))
+    }
+
+    /// 语速必须同时写入应用默认速率：暂停后重新播放（resumeLastBook / startPlayback）
+    /// 会从 settings.defaultRate 重建速率，只改 player.rate 的话会在重播时回退到旧值。
+    private func setRate(_ value: Float) {
+        player.rate = value
+        settings.defaultRate = value
     }
 
     // MARK: 主播放按钮：播放 / 继续 / 停止

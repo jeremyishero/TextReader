@@ -53,7 +53,8 @@ struct ReadingView: View {
 
     // MARK: 阅读模式 / 听书模式
     /// false=听书模式（保持原有播放体验），true=阅读模式（纯阅读、无播放按钮）
-    @AppStorage("readingMode") private var readingMode = false
+    /// 用 v2 key：旧版 tag 写反导致存值与语义颠倒，换新 key 让所有人重置为默认听书模式。
+    @AppStorage("readingMode_v2") private var readingMode = false
     /// false=连续滚动（不分页），true=按屏分页、左右滑动翻页
     @AppStorage("pagedMode") private var pagedMode = false
     /// 阅读模式下是否显示顶部信息/工具栏（进入或长按唤出后临时显示）
@@ -502,8 +503,9 @@ struct ReadingView: View {
             get: { readingMode },
             set: { setReadingMode($0) }
         )) {
-            Text("阅读模式").tag(false)
-            Text("听书模式").tag(true)
+            // readingMode: false=听书模式, true=阅读模式（与各处 if readingMode 分支一致）
+            Text("听书模式").tag(false)
+            Text("阅读模式").tag(true)
         }
         .pickerStyle(.segmented)
         .accessibilityLabel("模式切换")
