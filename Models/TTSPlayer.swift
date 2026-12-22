@@ -628,7 +628,11 @@ final class TTSPlayer: NSObject, ObservableObject {
     func stop() {
         AppLogger.log("stop called (isPlaying=\(isPlaying) idx=\(currentIndex))")
         resetPipeline()
+        // 停止离线/云端合成流水线：engineQueue 里排队或正在跑的合成无法被中断（C 层无中断 API），
+        // 但递增代次后它们完成时会被丢弃，不再写缓存/不发声——避免「停止后好像还在解析加载」。
+        OfflineTTSManager.shared.pauseSynthesis()
         audioPlayer?.stop()
+        audioPlayer?.delegate = nil
         silentKeeper.stop()       // 停止静音保活 → 锁屏卡片消失
         synth.stopSpeaking(at: .immediate)
         currentUtterance = nil    // 断开旧 utterance 引用，避免其延迟 didFinish 影响下次起播
@@ -754,7 +758,15 @@ final class TTSPlayer: NSObject, ObservableObject {
     }
 
     /// 统一 speak 入口：记录当前 utterance，供 didFinish 校验身份，避免旧回调误推进。
+    /// 单通道互斥：启动系统声前必须先停掉离线/云端 WAV 播放器，否则会出现
+    /// 「AVAudioPlayer 播离线音 + AVSpeechSynthesizer 播系统声」两个声音叠加。
     private func speakUtterance(_ u: AVSpeechUtterance) {
+        // 停掉音色试听残留：试听器是独立 synth/audioPlayer 单例，若之前在设置/解析页试听过，
+        // 其声音可能与主朗读叠加。主朗读一旦起播，试听必须让位。
+        VoicePreviewer.shared.stop()
+        audioPlayer?.stop()
+        audioPlayer?.delegate = nil
+        audioPlayer = nil
         currentUtterance = u
         synth.speak(u)
     }
@@ -1029,6 +1041,12 @@ final class TTSPlayer: NSObject, ObservableObject {
             return
         }
         do {
+            // 单通道互斥：启动离线/云端 WAV 前必须先停掉系统声。
+            // 否则此前因预取未命中/看门狗/回退而启动的 AVSpeechSynthesizer 会继续念，
+            // 与 AVAudioPlayer 一起形成「两个声音同时播放」。
+            synth.stopSpeaking(at: .immediate)
+            VoicePreviewer.shared.stop()   // 试听残留必须与主朗读互斥
+            currentUtterance = nil
             // 覆盖旧播放器前先停掉并摘除 delegate：
             // 旧实例的 didFinish 回调若延迟到达，会走 audioPlayerDidFinishPlaying→advance，
             // 与新段重复推进/串音；delegate 未摘除时旧对象还可能被回调访问。
